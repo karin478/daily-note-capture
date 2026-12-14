@@ -1,6 +1,6 @@
-// The panel's editor: a whole daily, yearly or book note as plain markdown, rendered Obsidian-style, autosaved.
+// The panel's editor: a whole daily, weekly, monthly, yearly or book note as plain markdown, rendered Obsidian-style, autosaved.
 // 书 mode adds a shelf of books in front of the editor.
-import { EditorState } from '@codemirror/state';
+import { Compartment, EditorState, Transaction } from '@codemirror/state';
 import { EditorView, Decoration, ViewPlugin, WidgetType, drawSelection, keymap, placeholder } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { HighlightStyle, indentUnit, syntaxHighlighting } from '@codemirror/language';
@@ -9,17 +9,18 @@ import { tags as t } from '@lezer/highlight';
 import { deleteMarkupBackward } from '@codemirror/lang-markdown';
 import { markdownExtension, newlineInList, previewRanges, toggleTask } from './preview.js';
 import { clock, isoDay } from './timeline.js';
-import { current, isBook, isYear, shift, title, yearOf } from './period.js';
+import { current, isBook, isYear, kindOf, monthOf, shift, title, weekOf, yearOf } from './period.js';
 import { prepareBookNote } from './booknote.js';
-import { mergeEdit } from './merge.js';
+import { lineChanges, merge3 } from './merge.js';
 import { fileUrl } from './shelf.js';
 import { createShelf } from './shelfview.js';
 import { afterSave } from './autosave.js';
 import { tagCompletions, wikilinkCompletions } from './completion.js';
-import { embedFor, htmlToMarkdown, isImage, linkOverSelection } from './paste.js';
+import { attachmentSpot, embedAt, htmlToMarkdown, isImage, linkOverSelection } from './paste.js';
 import { stepZoom } from './zoom.js';
 import { placeFor } from './place.js';
 import { dayStep } from './keys.js';
+import { imeKey, insertEmbed, mapKinds, newMapRequest } from './maps.js';
 
 const SAVE_DELAY = 400;
 const MAX_ATTACHMENT = 50 * 1024 * 1024;
@@ -55,7 +56,7 @@ class Checkbox extends WidgetType {
     box.checked = this.checked;
     box.addEventListener('mousedown', (e) => {
       e.preventDefault();
-      view.dispatch({ changes: toggleTask(view.state, this.from) });
+      if (!view.state.readOnly) view.dispatch({ changes: toggleTask(view.state, this.from) });
     });
     return box;
   }
@@ -127,16 +128,66 @@ const markdownStyle = HighlightStyle.define([
 ]);
 
 // Autosave: each change is saved after a short pause; one save in flight at a time.
-let noteDate = null; // the note's key: YYYY-MM-DD, YYYY for a year note, book:PATH for a book's
+let noteDate = null; // the note's key: YYYY-MM-DD, YYYY-Www / YYYY-MM / YYYY for a week / month / year note, book:PATH for a book's
 let base = '';
 // A book's note opens with additions (its section, today's date) that are only saved once you type:
 // while the editor still shows exactly that, there is nothing to save.
 let pristine = null;
-const unsaved = () => { const body = view.state.doc.toString(); return body !== base && body !== pristine; };
+// Before any note is on screen there is nothing to save (and nothing can be typed: the editor is locked).
+const unsaved = () => {
+  if (noteDate === null) return false;
+  const body = view.state.doc.toString();
+  return body !== base && body !== pristine;
+};
+
+// While the panel moves to another note (a day, a year, a book) the editor is read-only: what you type always
+// lands in the note you see. It unlocks when the note arrives, or when moving fails.
+const lock = new Compartment();
+let locked = true;
+function setLocked(on) {
+  if (on === locked) return;
+  locked = on;
+  view.dispatch({ effects: lock.reconfigure(EditorState.readOnly.of(on)) });
+}
+
+// The note on screen was changed elsewhere since `base` (the panel's last load or save): merge the file's
+// version with what is in the editor, line by line, keeping both.
+// Returns the merge, or null when the file just holds what the panel itself sent (nothing to merge).
+function catchUp(body) {
+  const local = view.state.doc.toString(), before = base;
+  base = body;
+  pristine = null;
+  if (ours.has(body)) return null;
+  const merged = merge3(before, local, body);
+  // not undoable: ⌘Z must not take the other side's change back out (autosave would then delete it from the file)
+  if (merged.body !== local) {
+    view.dispatch({ changes: lineChanges(local, merged.body), annotations: Transaction.addToHistory.of(false) });
+  }
+  return merged;
+}
+let notice = null; // a merge's message, shown again once the merged note is saved
+const mergedStatus = (m, what) => (notice = m.conflict
+  ? `${what}在别处也改了同一处：两份都留着了（你写的在前），请检查`
+  : `${what}在别处被改过，已和你刚写的合在一起`);
+
+// Moving to another note failed (a save or a load): stay on the note on screen, and say so.
+function stayHere(message) {
+  pending = null;
+  clearTimeout(stepTimer);
+  wantedDay = null;
+  if (noteDate !== null) {
+    setLocked(false);
+    renderTitle();
+  }
+  setStatus(message);
+}
 let timer = null;
 let inflight = false;
 let sent = null; // the body of the save in flight
 let pending = null; // a note to switch to once the current one is saved: { date, create } or { book }
+const ours = new Set(); // bodies sent since the last confirmed save: a file holding one of them changed nowhere else
+let loadingKey = null; // the note last asked for: answers for any other one were overtaken
+let noteGen = 0; // counts note switches, so a pasted file only goes into the note it was pasted in
 
 function requestSave(delay = SAVE_DELAY) {
   clearTimeout(timer);
@@ -149,12 +200,16 @@ function flush() {
   if (inflight || noteDate === null || !unsaved()) return;
   inflight = true;
   sent = body;
+  ours.add(body);
   setStatus('保存中…');
   const cover = isBook(noteDate) && book?.coverRel ? { coverSrc: book.coverSrc, coverRel: book.coverRel } : {};
   post({ action: 'save', date: noteDate, base, body, ...cover });
 }
 
 function goToDay(day, create = false) {
+  if (day !== noteDate) setLocked(true);
+  opening = null; // a book still opening must not open after this
+  loadingKey = day;
   pending = { date: day, create };
   flush();
   if (!inflight && !unsaved()) {
@@ -170,6 +225,7 @@ let book = null; // the open book: { entry, exists, coverSrc, coverRel }
 let opening = null; // the catalog entry last asked for: only its note may open
 
 function openBook(entry) {
+  setLocked(true);
   pending = { book: entry };
   flush();
   if (!inflight && !unsaved()) {
@@ -196,14 +252,22 @@ const shown = () => wantedDay ?? noteDate;
 const stepDay = (delta) => () => {
   const from = shown();
   if (!from || onShelf || isBook(from)) return true;
+  closeAddMenu();
   const day = (wantedDay = shift(from, delta));
+  loadingKey = day;
+  setLocked(day !== noteDate);
   renderTitle(day);
   clearTimeout(stepTimer);
   stepTimer = setTimeout(() => goToDay(day), 150);
   return true;
 };
 
-const run = (fn) => (v) => { const tr = fn(v.state); if (tr) v.dispatch(tr); return !!tr; };
+const run = (fn) => (v) => {
+  if (v.state.readOnly) return false;
+  const tr = fn(v.state);
+  if (tr) v.dispatch(tr);
+  return !!tr;
+};
 
 // ---- Links: click a rendered link (or ⌘-click any) to open it ----
 function openLink(e, v) {
@@ -227,7 +291,7 @@ let attachmentId = 0;
 function attachFile(file, at) {
   if (file.size > MAX_ATTACHMENT) { setStatus(`${file.name} 超过 50MB，没有保存`); return; }
   const id = ++attachmentId;
-  pendingAttachments.set(id, at);
+  pendingAttachments.set(id, { at, gen: noteGen });
   setStatus('保存附件中…');
   const reader = new FileReader();
   reader.onload = () => {
@@ -240,6 +304,7 @@ function attachFile(file, at) {
 }
 
 function onPaste(e, v) {
+  if (v.state.readOnly) { e.preventDefault(); return true; } // moving to another note
   const data = e.clipboardData;
   if (!data) return false;
   const text = data.getData('text/plain');
@@ -264,6 +329,7 @@ function onPaste(e, v) {
 }
 
 function onDrop(e, v) {
+  if (v.state.readOnly) { e.preventDefault(); return true; }
   const files = [...(e.dataTransfer?.files || [])];
   if (!files.length) return false;
   e.preventDefault();
@@ -278,6 +344,7 @@ const view = new EditorView({
     doc: '',
     extensions: [
       markdownExtension(),
+      lock.of(EditorState.readOnly.of(true)),
       history(),
       drawSelection(), // WebKit's own caret isn't drawn in the borderless panel
       indentUnit.of('\t'),
@@ -290,7 +357,7 @@ const view = new EditorView({
       }),
       keymap.of([
         { key: 'Enter', run: run(newlineInList) },
-        { key: 'Backspace', run: deleteMarkupBackward },
+        { key: 'Backspace', run: (v) => !v.state.readOnly && deleteMarkupBackward(v) },
         { key: 'Mod-t', run: run((s) => s.update(s.replaceSelection(clock() + ' '))) },
         indentWithTab, ...defaultKeymap, ...historyKeymap,
       ]),
@@ -298,23 +365,28 @@ const view = new EditorView({
       livePreview,
       EditorView.lineWrapping,
       placeholder('写点什么… 支持 markdown'),
-      EditorView.updateListener.of((u) => { if (u.docChanged) requestSave(); }),
+      EditorView.updateListener.of((u) => {
+        if (!u.docChanged) return;
+        for (const p of pendingAttachments.values()) p.at = attachmentSpot(p.at, u.changes);
+        requestSave();
+      }),
       EditorView.domEventHandlers({ mousedown: openLink, paste: onPaste, drop: onDrop }),
     ],
   }),
 });
 
 window.attached = ({ id, name, path }) => {
-  const at = Math.min(pendingAttachments.get(id) ?? view.state.selection.main.head, view.state.doc.length);
+  const spot = pendingAttachments.get(id);
   pendingAttachments.delete(id);
   index.files[name] = path;
-  const line = view.state.doc.lineAt(at);
-  const insert = (at > line.from && line.text.trim() ? '\n' : '') + embedFor(name);
-  view.dispatch({ changes: { from: at, insert }, selection: { anchor: at + insert.length }, scrollIntoView: true });
+  if (spot && spot.gen !== noteGen) return setStatus(`${name} 已保存，但已经换了笔记，没有插入`);
+  view.dispatch(embedAt(view.state, Math.min(spot?.at ?? view.state.selection.main.head, view.state.doc.length), name));
 };
 
 // ---- Header: which note, and 日 / 年 / 书 ----
-const modeOf = (key) => (onShelf || isBook(key ?? '') ? 'book' : isYear(key ?? '') ? 'year' : 'day');
+const modeOf = (key) => (onShelf ? 'book' : kindOf(key ?? ''));
+// 回到… and the ‹ › tooltips, by the kind of note on screen
+const UNIT = { day: ['今天', '一天'], week: ['本周', '一周'], month: ['本月', '一个月'], year: ['今年', '一年'] };
 
 function renderTitle(day = noteDate) {
   const mode = modeOf(day);
@@ -322,17 +394,19 @@ function renderTitle(day = noteDate) {
   for (const id of ['prev', 'day', 'next']) $(id).hidden = mode === 'book';
   $('back').hidden = $('booktitle').hidden = mode !== 'book' || onShelf;
   $('obsidian').hidden = mode !== 'book' || onShelf || !book?.exists;
+  $('add').hidden = mode !== 'day' && mode !== 'year'; // mind maps and canvases go in day and year notes
+  if (mode === 'book') closeAddMenu();
   if (mode === 'book') {
     $('today').hidden = true;
     if (!onShelf) $('booktitle').textContent = title(day);
     return;
   }
-  const year = mode === 'year';
+  const [now, step] = UNIT[mode];
   $('day').textContent = title(day);
-  $('today').textContent = year ? '回到今年' : '回到今天';
+  $('today').textContent = '回到' + now;
   $('today').hidden = day === current(day);
-  $('prev').title = year ? '前一年 ⌘[' : '前一天 ⌘[';
-  $('next').title = year ? '后一年 ⌘]' : '后一天 ⌘]';
+  $('prev').title = `前${step} ⌘[`;
+  $('next').title = `后${step} ⌘]`;
 }
 
 // The shelf or the editor, and the header to match.
@@ -342,7 +416,7 @@ function renderMode() {
   renderTitle();
 }
 
-// The header follows at once; a year note is created as soon as you open it.
+// The header follows at once; a year note is created as soon as you open it (week and month notes, like days, on first save).
 function switchTo(key) {
   clearTimeout(stepTimer);
   wantedDay = key;
@@ -350,19 +424,20 @@ function switchTo(key) {
   goToDay(key, isYear(key));
 }
 
-let lastDay = null; // 日 brings you back to the day you left for the year, or for 书
+let lastDay = null; // 日 brings you back to the day you left for a week, month, year or 书; 周 月 年 open the ones holding it
+const PERIOD_OF = { week: weekOf, month: monthOf, year: yearOf };
 for (const b of document.querySelectorAll('[data-mode]')) {
   b.addEventListener('click', () => {
     const from = shown() ?? isoDay();
     const want = b.dataset.mode;
     if (want === 'book') {
-      if (!isYear(from) && !isBook(from)) lastDay = from;
+      if (kindOf(from) === 'day') lastDay = from;
       return showShelf();
     }
     if (want === modeOf(from)) return;
-    if (want === 'day') return switchTo(lastDay ?? isoDay());
-    if (!isBook(from) && !onShelf) lastDay = from;
-    switchTo(yearOf(lastDay ?? isoDay()));
+    if (kindOf(from) === 'day' && !onShelf) lastDay = from;
+    const day = lastDay ?? isoDay();
+    switchTo(want === 'day' ? day : PERIOD_OF[want](day));
   });
 }
 $('back').addEventListener('click', showShelf);
@@ -370,6 +445,74 @@ $('obsidian').addEventListener('click', () => {
   flush();
   post({ action: 'open', target: noteDate.slice('book:'.length) });
 });
+
+// ---- ＋: a new mind map, canvas or drawing, named in a small box, embedded here and opened in Obsidian ----
+const addMenu = $('addmenu');
+let naming = null; // the name box's request: { kind, date }
+function closeAddMenu(refocus = false) {
+  if (addMenu.hidden) return;
+  addMenu.hidden = true;
+  naming = null;
+  if (refocus) window.focusEditor();
+}
+const canAdd = () => noteDate !== null && shown() === noteDate && !isBook(noteDate) && !onShelf;
+$('add').addEventListener('click', () => {
+  if (!addMenu.hidden) return closeAddMenu(true);
+  addMenu.replaceChildren(...mapKinds(index).map(({ kind, label }) => {
+    const b = document.createElement('button');
+    b.textContent = label;
+    b.addEventListener('click', () => {
+      if (!canAdd()) return closeAddMenu(true);
+      naming = { kind, date: noteDate, label };
+      addMenu.replaceChildren(nameBox(naming, ''));
+      post({ action: 'mapName', kind, date: noteDate }); // the default name comes back to window.mapName
+    });
+    return b;
+  }));
+  addMenu.hidden = false;
+});
+document.addEventListener('mousedown', (e) => { if (!e.target.closest('.add')) closeAddMenu(); });
+
+function nameBox(request, defaultName) {
+  const form = document.createElement('form');
+  form.className = 'namebox';
+  const label = document.createElement('div');
+  label.textContent = `新建 ${request.label.replace(/^\S+\s/, '')}`;
+  const input = document.createElement('input');
+  input.placeholder = defaultName || '…';
+  input.spellcheck = false;
+  input.autocomplete = 'off';
+  const hint = document.createElement('div');
+  hint.className = 'namehint';
+  hint.textContent = '留空就用框里的默认名 · 回车创建 · Esc 取消';
+  const ok = document.createElement('button');
+  ok.type = 'submit';
+  ok.textContent = '创建并打开';
+  form.append(label, input, hint, ok);
+  // Enter that picks a 中文 candidate must not create it: WebKit reports it as keyCode 229
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && imeKey(e)) { e.preventDefault(); e.stopPropagation(); }
+  });
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const req = naming;
+    closeAddMenu();
+    if (!req || !canAdd() || req.date !== noteDate) return setStatus('已经换了笔记，没有新建');
+    flush();
+    setStatus('新建中…');
+    post(newMapRequest(req, input.value));
+  });
+  setTimeout(() => input.focus(), 0);
+  return form;
+}
+
+// The default name for the box: what it will be called if you type nothing.
+window.mapName = ({ kind, date, name }) => {
+  if (naming?.kind !== kind || naming?.date !== date) return;
+  const input = addMenu.querySelector('.namebox input');
+  if (input) input.placeholder = name;
+};
+
 $('prev').addEventListener('click', stepDay(-1));
 $('next').addEventListener('click', stepDay(1));
 $('today').addEventListener('click', () => switchTo(current(shown() ?? isoDay())));
@@ -386,8 +529,21 @@ function rememberPlace() {
 
 // `body` is what the file holds; `shown` what the editor starts with; `cursor` >= 0 puts the cursor there.
 function showNote(date, body, shown = body, cursor = -1) {
-  if (unsaved() && date === noteDate) return; // keep unsaved typing; it saves against `base`
+  if (date !== noteDate) closeAddMenu(); // the name box was for the note that is going away
+  if (unsaved() && date === noteDate) { // keep what was typed; take in whatever changed in the file meanwhile
+    wantedDay = null;
+    setLocked(false);
+    renderTitle();
+    const merged = body !== base && !inflight ? catchUp(body) : null;
+    if (merged) setStatus(mergedStatus(merged, isBook(date) ? '笔记' : '日报'));
+    requestSave();
+    return;
+  }
   rememberPlace();
+  if (date !== noteDate) {
+    noteGen++;
+    ours.clear();
+  }
   const place = cursor >= 0 ? { anchor: cursor, head: cursor, scrollTop: null } : placeFor(places.get(date), shown.length);
   noteDate = date;
   wantedDay = null;
@@ -401,6 +557,7 @@ function showNote(date, body, shown = body, cursor = -1) {
   });
   if (place.scrollTop !== null) view.scrollDOM.scrollTop = place.scrollTop;
   clearTimeout(timer);
+  setLocked(false);
   const fromShelf = onShelf;
   onShelf = false;
   renderMode();
@@ -409,14 +566,27 @@ function showNote(date, body, shown = body, cursor = -1) {
 }
 
 window.loadNote = ({ date, body }) => {
-  book = null;
+  if (date !== noteDate && date !== loadingKey) return; // overtaken: you moved on to another note meanwhile
+  if (date !== noteDate && unsaved()) { // typed into the note on screen meanwhile: save that first, then come back
+    pending = { date };
+    return flush();
+  }
+  if (date !== noteDate) book = null;
   showNote(date, body);
 };
+
+window.loadFailed = (message) => stayHere('读取失败：' + message);
 
 // A book's note, or the template for a book that has none yet; prepared with today's date to talk under.
 window.loadBook = ({ key, date, body, exists, coverSrc, coverRel }) => {
   if (key !== opening?.key) return; // an earlier click's answer, overtaken by a later click
-  if (unsaved() && date === noteDate) return;
+  if (unsaved() && date === noteDate) { // the book you are in, typed into since: keep it, catch up with the file
+    setLocked(false);
+    const merged = exists && body !== base && !inflight ? catchUp(body) : null;
+    if (merged) setStatus(mergedStatus(merged, '笔记'));
+    requestSave();
+    return;
+  }
   if (unsaved()) { // typed into the note on screen while this one was opening: save that first, then open
     pending = { book: opening };
     return flush();
@@ -446,6 +616,7 @@ window.setIndex = (idx) => {
 window.saved = ({ date, body }) => {
   inflight = false;
   if (date === noteDate) {
+    ours.clear(); // the file has confirmed a body: it is the base now
     const next = afterSave({ sent, stored: body, now: view.state.doc.toString() });
     base = next.base;
     pristine = null; // saved: from now on any change is a change
@@ -454,47 +625,53 @@ window.saved = ({ date, body }) => {
       book.coverRel = null; // copied in with this save
       renderTitle();
     }
-    setStatus(next.mismatch ? '文件里存下的内容和面板不一致，请在 Obsidian 里检查' : '已保存');
+    setStatus(next.mismatch ? '文件里存下的内容和面板不一致，请在 Obsidian 里检查' : notice ?? '已保存');
+    notice = null;
     if (next.again && !pending) return requestSave(0);
   }
-  if (pending?.book) openBook(pending.book); // these save anything typed meanwhile first
-  else if (pending) goToDay(pending.date, pending.create);
+  continuePending();
 };
 
-window.saveFailed = (message) => { inflight = false; setStatus('保存失败：' + message); };
+// The move to another note that was waiting for the save.
+function continuePending() {
+  if (pending?.book) openBook(pending.book); // these save anything typed meanwhile first
+  else if (pending) goToDay(pending.date, pending.create);
+}
 
+// The new file exists: link it where the cursor is (if that note is still on screen), then go draw in Obsidian.
+window.mapCreated = ({ path, date, vault }) => {
+  setStatus('');
+  const open = { action: 'open', target: path, vault, fresh: true };
+  if (date !== noteDate) { // you moved to another note meanwhile: the panel hides, so say it with an alert
+    return post({ ...open, notice: `已新建 ${path.split('/').pop()}，但没插进日报（已换到别的笔记）` });
+  }
+  view.dispatch(insertEmbed(view.state, path)); // a conflict on its save merges, so the link stays
+  flush();
+  post(open);
+};
+
+window.mapFailed = (message) => setStatus('新建失败：' + message);
+
+window.saveFailed = (message) => { inflight = false; stayHere('保存失败：' + message); };
+window.attachFailed = (message) => setStatus(message);
+
+// The save found the file changed elsewhere: merge, keeping both sides, then save the merge.
+// (A move to another note waiting on this save goes ahead once the merge is saved.)
 window.conflict = (current) => {
   inflight = false;
   if (current.date !== noteDate) return;
-  if (isBook(current.date)) {
-    // A book's note is often written to by reading-capture while the panel stays open: keep what was just
-    // said on top of that change when they don't overlap.
-    const merged = mergeEdit(base, view.state.doc.toString(), current.body);
-    if (merged) {
-      const head = view.state.selection.main.head;
-      base = current.body;
-      pristine = null;
-      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: merged.body },
-        selection: { anchor: Math.min(head + merged.shift, merged.body.length) } });
-      setStatus('笔记在别处被改过，已接上你刚写的');
-      return requestSave(0);
-    }
-  }
-  base = view.state.doc.toString(); // force the reload below
-  pristine = null;
-  if (isBook(current.date)) {
-    window.loadBook({ ...current, key: opening?.key, exists: true, coverSrc: book?.coverSrc, coverRel: book?.coverRel });
-    setStatus('笔记在别处被改过，已刷新为最新内容');
-    return;
-  }
-  window.loadNote(current);
-  setStatus('日报在别处被改过，已刷新为最新内容');
+  const merged = catchUp(current.body);
+  if (merged) setStatus(mergedStatus(merged, isBook(current.date) ? '笔记' : '日报'));
+  if (unsaved()) return requestSave(0);
+  notice = null; // the file already holds everything: nothing more to save
+  continuePending();
 };
 
 window.flush = flush;
 // Opening the panel shows today's note, or this year's if you left it on a year; in 书 mode the shelf,
 // or the book you were in (a new day gets its date).
 window.reopen = () => {
+  closeAddMenu();
   if (onShelf) return showShelf();
   if (isBook(noteDate ?? '') && book?.entry) return openBook(book.entry);
   switchTo(current(shown() ?? isoDay()));
@@ -515,7 +692,7 @@ for (const type of ['dragover', 'drop']) {
 // The header and footer move the window, like a title bar; the edges resize it.
 for (const handle of document.querySelectorAll('.head, .foot')) {
   handle.addEventListener('mousedown', (e) => {
-    if (e.button === 0 && !e.target.closest('button')) { e.preventDefault(); post({ action: 'drag' }); }
+    if (e.button === 0 && !e.target.closest('button, input, .add')) { e.preventDefault(); post({ action: 'drag' }); }
   });
 }
 for (const grip of document.querySelectorAll('[data-edge]')) {
@@ -560,8 +737,9 @@ document.addEventListener('keydown', (e) => {
     stepDay(step)();
     return;
   }
-  if (e.key === 'Escape' && !e.isComposing) {
+  if (e.key === 'Escape' && !imeKey(e)) {
     if (document.querySelector('.cm-tooltip-autocomplete')) return; // Esc closes the suggestions first
+    if (!addMenu.hidden) { e.preventDefault(); return closeAddMenu(true); } // and the ＋ menu or name box
     e.preventDefault();
     flush();
     post({ action: 'hide' });
@@ -570,3 +748,4 @@ document.addEventListener('keydown', (e) => {
 }, true);
 
 window.__view = view;
+window.__switchTo = switchTo; // for driving the panel in tests

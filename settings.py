@@ -3,7 +3,9 @@
 The vault comes from the config file, or else from Obsidian's own list of vaults when it knows
 exactly one. The daily-note folder, template and date format come from the vault's Daily notes
 (or Periodic Notes) settings; the config file can override each of them. Year notes follow
-Periodic Notes' yearly settings when that is on, else sit beside the daily notes as YYYY.md.
+Periodic Notes' yearly settings when that is on, else sit beside the daily notes as YYYY.md; week and
+month notes likewise follow its weekly and monthly settings (gggg-[W]ww and YYYY-MM by default).
+Weeks start on Monday and are numbered as in ISO 8601.
 """
 from __future__ import annotations
 
@@ -17,6 +19,8 @@ CONFIG = Path.home() / ".config/daily-note-capture/config.json"
 OBSIDIAN = Path.home() / "Library/Application Support/obsidian/obsidian.json"
 DEFAULT_FORMAT = "YYYY-MM-DD"
 YEAR_FORMAT = "YYYY"
+WEEK_FORMAT = "gggg-[W]ww"
+MONTH_FORMAT = "YYYY-MM"
 
 TOKEN = re.compile(r"\[([^\]]*)\]|([A-Za-z])\2*|.", re.S)
 PLACEHOLDER = re.compile(r"\{\{(date|title)(?::([^}]*))?\}\}")
@@ -27,9 +31,13 @@ class SetupError(Exception):
 
 
 def format_date(fmt, day):
-    """The part of moment.js formatting daily notes need: YYYY YY MM M DD D and [literal]."""
+    """The part of moment.js formatting periodic notes need: YYYY YY MM M DD D, the week's year and number
+    gggg GGGG ww WW w W (weeks from Monday, ISO numbering), and [literal]."""
+    week_year, week, _ = day.isocalendar()
     values = {"YYYY": f"{day.year:04d}", "YY": f"{day.year % 100:02d}", "MM": f"{day.month:02d}",
-              "M": str(day.month), "DD": f"{day.day:02d}", "D": str(day.day)}
+              "M": str(day.month), "DD": f"{day.day:02d}", "D": str(day.day),
+              "gggg": f"{week_year:04d}", "GGGG": f"{week_year:04d}", "ww": f"{week:02d}", "WW": f"{week:02d}",
+              "w": str(week), "W": str(week)}
     out = []
     for m in TOKEN.finditer(fmt):
         literal, letter = m.group(1), m.group(2)
@@ -37,7 +45,7 @@ def format_date(fmt, day):
             out.append(literal)
         elif letter:
             if m.group(0) not in values:
-                raise SetupError(f"日期格式里的 {m.group(0)} 还不支持（格式：{fmt}），只支持 YYYY YY MM M DD D")
+                raise SetupError(f"日期格式里的 {m.group(0)} 还不支持（格式：{fmt}），只支持 YYYY YY MM M DD D gggg ww")
             out.append(values[m.group(0)])
         else:
             out.append(m.group(0))
@@ -95,6 +103,12 @@ class Settings:
     years: Path | None = None  # None: beside the daily notes
     year_template: Path | None = None
     year_format: str = YEAR_FORMAT
+    weeks: Path | None = None  # None: beside the daily notes
+    week_template: Path | None = None
+    week_format: str = WEEK_FORMAT
+    months: Path | None = None
+    month_template: Path | None = None
+    month_format: str = MONTH_FORMAT
     books: BooksConfig | None = None  # None: no 书 mode
 
     def note_path(self, day):
@@ -114,6 +128,27 @@ class Settings:
             return ""
         title = self.year_path(year).stem
         return render_template(self.year_template.read_text(encoding="utf-8"), date(year, 1, 1), title, self.year_format)
+
+    def _period(self, folder, fmt, day):
+        return (folder or self.diary) / (format_date(fmt, day) + ".md")
+
+    def _period_template(self, template, path, day, fmt):
+        if not template or not template.is_file():
+            return ""
+        return render_template(template.read_text(encoding="utf-8"), day, path.stem, fmt)
+
+    def week_path(self, year, week):  # by the week's year and number, which name its Monday
+        return self._period(self.weeks, self.week_format, date.fromisocalendar(year, week, 1))
+
+    def week_template_text(self, year, week):
+        monday = date.fromisocalendar(year, week, 1)
+        return self._period_template(self.week_template, self.week_path(year, week), monday, self.week_format)
+
+    def month_path(self, year, month):
+        return self._period(self.months, self.month_format, date(year, month, 1))
+
+    def month_template_text(self, year, month):
+        return self._period_template(self.month_template, self.month_path(year, month), date(year, month, 1), self.month_format)
 
 
 def _find_vault(config, obsidian_json):
@@ -142,11 +177,21 @@ def _daily_settings(vault):
     return core
 
 
-def _yearly_settings(vault, config):
-    periodic = (_read_json(vault / ".obsidian/plugins/periodic-notes/data.json") or {}).get("yearly") or {}
-    yearly = dict(periodic) if periodic.get("enabled") else {}
-    yearly.update({k: config["year_" + k] for k in ("folder", "template", "format") if "year_" + k in config})
-    return yearly
+def _period_settings(vault, config, section, prefix):
+    """Periodic Notes' settings for yearly / weekly / monthly notes when on, overridden by year_* / week_* / month_*."""
+    periodic = (_read_json(vault / ".obsidian/plugins/periodic-notes/data.json") or {}).get(section) or {}
+    found = dict(periodic) if periodic.get("enabled") else {}
+    found.update({k: config[prefix + k] for k in ("folder", "template", "format") if prefix + k in config})
+    return found
+
+
+def _place(settings, vault, found, name, default_format):
+    """Set <name>s, <name>_template and <name>_format from one kind's settings."""
+    if "folder" in found:  # an empty folder is the vault root, as in Periodic Notes
+        folder = (found["folder"] or "").strip("/")
+        setattr(settings, name + "s", vault / folder if folder else vault)
+    setattr(settings, name + "_template", _md(vault, found.get("template")))
+    setattr(settings, name + "_format", found.get("format") or default_format)
 
 
 BOOK_KINDS = ("douban", "weread")
@@ -174,12 +219,9 @@ def load(config_path=CONFIG, obsidian_json=OBSIDIAN):
     settings = Settings(vault=vault, diary=vault / folder if folder else vault,
                         template=_md(vault, daily.get("template")),
                         format=daily.get("format") or DEFAULT_FORMAT, config=config)
-    yearly = _yearly_settings(vault, config)
-    if "folder" in yearly:  # an empty folder is the vault root, as in Periodic Notes
-        year_folder = (yearly["folder"] or "").strip("/")
-        settings.years = vault / year_folder if year_folder else vault
-    settings.year_template = _md(vault, yearly.get("template"))
-    settings.year_format = yearly.get("format") or YEAR_FORMAT
+    for section, name, default_format in (("yearly", "year", YEAR_FORMAT), ("weekly", "week", WEEK_FORMAT),
+                                          ("monthly", "month", MONTH_FORMAT)):
+        _place(settings, vault, _period_settings(vault, config, section, name + "_"), name, default_format)
     if config.get("books"):
         settings.books = _books(vault, config["books"])
     format_date(settings.format, date.today())  # an unsupported format fails here, not on first save

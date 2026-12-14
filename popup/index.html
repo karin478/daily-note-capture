@@ -22,6 +22,18 @@
   .mode { display:flex; border:1px solid var(--line); border-radius:7px; padding:1px; margin-right:6px; }
   .mode button { padding:1px 7px; border-radius:5px; }
   .mode button.on { background:var(--code); color:var(--fg); }
+  .add { position:relative; }
+  #add { font-size:15px; line-height:1; padding:2px 7px; }
+  #addmenu { position:absolute; right:0; top:calc(100% + 4px); z-index:30; display:flex; flex-direction:column; min-width:120px;
+             padding:4px; background:var(--bg); border:1px solid var(--line); border-radius:8px; box-shadow:0 6px 20px rgba(0,0,0,.18); }
+  #addmenu button { text-align:left; padding:5px 10px; color:var(--fg); font-size:13px; white-space:nowrap; }
+  .namebox { display:flex; flex-direction:column; gap:6px; padding:6px 6px 4px; width:240px; color:var(--fg); font-size:13px; }
+  .namebox input { font:inherit; font-size:13px; padding:5px 8px; color:var(--fg); background:var(--code);
+                   border:1px solid var(--line); border-radius:6px; outline:none; }
+  .namebox input:focus { border-color:var(--accent); }
+  .namebox input::placeholder { color:var(--muted); }
+  .namehint { color:var(--muted); font-size:11px; }
+  #addmenu .namebox button { align-self:flex-end; background:var(--accent); color:#fff; padding:3px 10px; }
   #status { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   [data-edge] { position:fixed; z-index:10; }
   [data-edge="r"] { top:14px; bottom:14px; right:0; width:6px; cursor:ew-resize; }
@@ -93,12 +105,12 @@
 <div class="box">
   <div class="head">
     <div class="nav">
-      <div class="mode"><button data-mode="day" class="on" title="日报">日</button><button data-mode="year" title="年报">年</button><button data-mode="book" title="书" hidden>书</button></div>
+      <div class="mode"><button data-mode="day" class="on" title="日报">日</button><button data-mode="week" title="周记">周</button><button data-mode="month" title="月记">月</button><button data-mode="year" title="年报">年</button><button data-mode="book" title="书" hidden>书</button></div>
       <button id="prev" title="前一天 ⌘[">‹</button><span id="day">Note</span><button id="next" title="后一天 ⌘]">›</button>
       <button id="today" hidden>回到今天</button>
       <button id="back" hidden>← 书架</button><span id="booktitle" hidden></span>
     </div>
-    <div class="tools"><button id="obsidian" hidden>在 Obsidian 打开</button><span id="status"></span></div>
+    <div class="tools"><button id="obsidian" hidden>在 Obsidian 打开</button><span id="status"></span><span class="add"><button id="add" title="新建思维导图 / Canvas / Excalidraw，插到光标处并在 Obsidian 打开">＋</button><div id="addmenu" hidden></div></span></div>
   </div>
   <div id="editor"></div>
   <div id="shelf" hidden><input id="shelf-search" placeholder="搜书名 / 作者 / 笔记里的词…" autocomplete="off" spellcheck="false"><div id="shelf-list"></div></div>

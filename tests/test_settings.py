@@ -210,3 +210,53 @@ def test_books_unknown_kind_is_setup_error(home):
 def test_books_without_folder_is_setup_error(home):
     with pytest.raises(SetupError, match="folder"):
         book_settings(home, {"sources": []})
+
+
+# ---- week and month notes ----
+
+def periodic_vault(home, **periodic):
+    vault = make_vault(home, "Notes", daily={"folder": "D"})
+    plugin = vault / ".obsidian/plugins/periodic-notes"
+    plugin.mkdir(parents=True)
+    (plugin / "data.json").write_text(json.dumps(periodic))
+    register(home, vault)
+    return vault
+
+
+def test_iso_week_tokens_number_weeks_from_monday():
+    # 2026-02-15 is a Sunday: still ISO week 7, which began on Monday the 9th
+    assert format_date("gggg-[W]ww", date(2026, 2, 15)) == "2026-W07"
+    assert format_date("GGGG-[W]WW", date(2026, 2, 16)) == "2026-W08"
+    assert format_date("gggg-[W]w", date(2026, 2, 16)) == "2026-W8"
+    # the first days of January can belong to the last week of the year before
+    assert format_date("gggg-[W]ww", date(2027, 1, 1)) == "2026-W53"
+
+
+def test_week_and_month_notes_follow_periodic_notes_settings(home):
+    vault = periodic_vault(home, weekly={"enabled": True, "folder": "常用/Weekly Note", "template": "T/周记", "format": ""},
+                           monthly={"enabled": True, "folder": "常用/Monthly Note", "template": "T/月记.md", "format": ""})
+    (vault / "T").mkdir()
+    (vault / "T/周记.md").write_text("# {{title}} {{date}}\n")
+    (vault / "T/月记.md").write_text("# {{title}}\n")
+    s = settings(home)
+    assert s.week_path(2026, 51) == vault / "常用/Weekly Note/2026-W51.md"
+    assert s.week_template_text(2026, 51) == "# 2026-W51 2026-W51\n"
+    assert s.month_path(2026, 12) == vault / "常用/Monthly Note/2026-12.md"
+    assert s.month_template_text(2026, 12) == "# 2026-12\n"
+
+
+def test_week_and_month_notes_sit_beside_the_daily_notes_by_default(home):
+    vault = make_vault(home, "Notes", daily={"folder": "D"})
+    register(home, vault)
+    s = settings(home)
+    assert s.week_path(2026, 1) == vault / "D/2026-W01.md"
+    assert s.month_path(2026, 3) == vault / "D/2026-03.md"
+    assert s.week_template_text(2026, 1) == s.month_template_text(2026, 3) == ""
+
+
+def test_the_config_can_place_week_and_month_notes(home):
+    vault = periodic_vault(home, weekly={"enabled": True, "folder": "W"})
+    configure(home, week_folder="Life/Weeks", week_format="gggg[年第]ww[周]", month_folder="Life/Months", month_format="YYYY[年]MM[月]")
+    s = settings(home)
+    assert s.week_path(2026, 5) == vault / "Life/Weeks/2026年第05周.md"
+    assert s.month_path(2026, 7) == vault / "Life/Months/2026年07月.md"

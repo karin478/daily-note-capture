@@ -6,7 +6,7 @@ import { indentUnit } from '@codemirror/language';
 import { markdownExtension, newlineInList, previewRanges } from './preview.js';
 import { clock, isoDay, shiftDay, weekday } from './timeline.js';
 import { wikilinkCompletions, tagCompletions } from './completion.js';
-import { htmlToMarkdown, linkOverSelection, embedFor, isImage } from './paste.js';
+import { htmlToMarkdown, linkOverSelection, embedFor, isImage, embedAt, attachmentSpot } from './paste.js';
 
 const at = (doc, pos = doc.length, anchor = pos) =>
   EditorState.create({ doc, extensions: [markdownExtension(), indentUnit.of('\t')], selection: EditorSelection.single(anchor, pos) });
@@ -121,4 +121,27 @@ test('non-URL text or an empty selection is not turned into a link', () => {
 test('attachments embed Obsidian-style', () => {
   assert.equal(embedFor('Pasted image 1.png'), '![[Pasted image 1.png]]');
   assert.ok(isImage('a.PNG') && isImage('b.webp') && !isImage('c.pdf'));
+});
+
+// ---- where a pasted file's embed goes once it is saved ----
+
+const embedded = (doc, at) => {
+  const s = EditorState.create({ doc });
+  const next = s.update(embedAt(s, at, 'x.png')).state;
+  return { doc: next.doc.toString(), cursor: next.selection.main.head };
+};
+
+test('an embed goes on its own line, never splitting what you typed', () => {
+  assert.deepEqual(embedded('abc', 3), { doc: 'abc\n![[x.png]]', cursor: 14 });
+  assert.deepEqual(embedded('abc def', 3), { doc: 'abc\n![[x.png]]\n def', cursor: 14 });
+  assert.deepEqual(embedded('a\n\nb', 2), { doc: 'a\n![[x.png]]\nb', cursor: 12 });
+  assert.deepEqual(embedded('', 0), { doc: '![[x.png]]', cursor: 10 });
+});
+
+test('a pasted file\'s spot follows what was typed after pasting it', () => {
+  const s = EditorState.create({ doc: 'abc' });
+  const typed = s.update({ changes: { from: 3, insert: ' def' } });
+  assert.equal(attachmentSpot(3, typed.changes), 7); // after the words typed at that spot
+  const before = s.update({ changes: { from: 0, insert: 'X' } });
+  assert.equal(attachmentSpot(3, before.changes), 4);
 });

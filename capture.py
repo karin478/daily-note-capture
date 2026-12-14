@@ -4,7 +4,9 @@ Usage: python capture.py "text"   (or pipe text on stdin)
        python capture.py --ensure   (create today's note if missing, print its vault path)
        python capture.py --get [YYYY-MM-DD]             -> {"date", "body"}: the whole note (creates nothing)
        python capture.py --get YYYY [--create]          the same for a year note; --create makes it if missing
+       python capture.py --get YYYY-Www | YYYY-MM        the same for a week's note (ISO week) or a month's
        python capture.py --set DATE BASE BODY           write the whole note; exit 3 if it no longer equals BASE
+       python capture.py --set DATE < {"base", "body"[, "coverSrc", "coverRel"]}   the same, from stdin (the panel)
        python capture.py --attach NAME [EXT] < base64   save a pasted/dropped file where Obsidian puts attachments
        python capture.py --index OUT.json               write note names, file paths and tags for the panel
        python capture.py --doctor                       show which vault, folder, template and format are used
@@ -13,6 +15,8 @@ Usage: python capture.py "text"   (or pipe text on stdin)
        python capture.py --douban-search Q              -> {"q", "items"} or {"q", "error": true}
        python capture.py --book-open < BOOK.json         -> {"date": "book:PATH", "body", "exists", "coverRel", "coverSrc"}
        python capture.py --set book:PATH BASE BODY [COVER_SRC COVER_REL]   a book's note, created on its first save
+       python capture.py --new-map KIND DATE [NAME]      an empty mindmap|canvas|excalidraw for that note -> {"path", "date"}
+       python capture.py --map-name KIND DATE            the name a new one gets if you type none -> {"kind", "date", "name"}
 
 A book's note is named by key "book:" + its path in the vault.
 
@@ -30,6 +34,7 @@ from settings import SetupError
 from settings import load as load_settings
 from books import (SearchError, build_catalog, cover_rel_for, douban_search, download_cover, download_covers,
                    note_rel_for, render_book_template)
+from maps import available_kinds, default_name, new_map
 from vault import attachment_folder, pasted_image_name, save_attachment, vault_index
 
 CACHE = Path.home() / "Library/Caches/daily-note-capture"  # the panel's cache; covers live in covers/
@@ -76,11 +81,18 @@ def _book_path(settings, key):
 
 
 def _note(settings, key):
-    """A note the panel edits, by key: YYYY-MM-DD is a day's note, YYYY a year's, book:PATH a book's."""
+    """A note the panel edits, by key: YYYY-MM-DD is a day's note, YYYY-Www a week's, YYYY-MM a month's,
+    YYYY a year's, book:PATH a book's."""
     if key.startswith("book:"):
         return _book_path(settings, key), ""  # a new book's template comes from --book-open
     if re.fullmatch(r"\d{4}", key):
         return settings.year_path(int(key)), settings.year_template_text(int(key))
+    if week := re.fullmatch(r"(\d{4})-W(\d{2})", key):
+        year, number = int(week[1]), int(week[2])
+        return settings.week_path(year, number), settings.week_template_text(year, number)
+    if month := re.fullmatch(r"(\d{4})-(\d{2})", key):
+        year, number = int(month[1]), int(month[2])
+        return settings.month_path(year, number), settings.month_template_text(year, number)
     day = date.fromisoformat(key)
     return settings.note_path(day), settings.template_text(day)
 
@@ -126,7 +138,11 @@ def _doctor(settings):
     print(f"模板:     {template or '（无）'}{'' if not template or template.is_file() else '  ⚠️ 文件不存在，新日报会是空白'}")
     print(f"日期格式:  {settings.format}")
     print(f"今天的日报: {settings.note_path(date.today())}")
-    print(f"今年的年报: {settings.year_path(date.today().year)}")
+    today = date.today()
+    week_year, week, _ = today.isocalendar()
+    print(f"本周的周记: {settings.week_path(week_year, week)}")
+    print(f"本月的月记: {settings.month_path(today.year, today.month)}")
+    print(f"今年的年报: {settings.year_path(today.year)}")
     books = settings.books
     if books:
         print(f"书籍文件夹: {books.folder}")
@@ -171,7 +187,7 @@ def run(settings, args):
         print(json.dumps(save_attachment(attachment_folder(vault, settings.diary), name, data), ensure_ascii=False))
         return
     if args[:1] == ["--index"]:
-        _write_json(args[1], {**vault_index(vault), "vaultName": vault.name})
+        _write_json(args[1], {**vault_index(vault), "vaultName": vault.name, "mapKinds": available_kinds(vault)})
         return
     if args[:1] == ["--books"]:
         books = _books(settings)
@@ -193,6 +209,21 @@ def run(settings, args):
     if args[:1] == ["--book-open"]:
         _book_open(settings, json.loads(sys.stdin.read()))
         return
+    if args[:1] in (["--new-map"], ["--map-name"]):
+        kind, key = args[1:3]
+        try:
+            if not re.fullmatch(r"\d{4}(-\d{2}-\d{2})?", key):
+                raise ValueError(f"只有日报和年报能加：{key}")
+            if args[0] == "--map-name":
+                print(json.dumps({"kind": kind, "date": key, "name": default_name(settings, kind, key)}, ensure_ascii=False))
+            else:
+                name = args[3] if len(args) > 3 else None
+                print(json.dumps({"path": new_map(settings, kind, key, name), "date": key, "vault": vault.name},
+                                 ensure_ascii=False))
+        except (ValueError, OSError) as err:  # a file error says what went wrong in one line, not a traceback
+            print(err, file=sys.stderr)
+            sys.exit(2)
+        return
     if args[:1] == ["--get"]:
         day = args[1] if len(args) > 1 else date.today().isoformat()
         if "--create" in args[2:]:
@@ -200,6 +231,10 @@ def run(settings, args):
         _emit(day, _whole_note(settings, day))  # without --create, looking never creates a note; the first save does
         return
     if args[:1] == ["--set"]:
+        if len(args) == 2:  # the panel: base and body as JSON on stdin (hs.task arguments lose accented letters' form)
+            day, sent = args[1], json.loads(sys.stdin.read())
+            base, body = sent["base"], sent["body"]
+            args = [*args, base, body, *([sent["coverSrc"], sent["coverRel"]] if sent.get("coverRel") else [])]
         day, base, body = args[1:4]
         path = _note(settings, day)[0]
         new_book = day.startswith("book:") and not path.exists()  # created on its first save, no conflict to check

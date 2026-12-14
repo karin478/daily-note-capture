@@ -56,6 +56,28 @@ def test_set_writes_the_whole_note_verbatim(vault, monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out) == {"date": "2026-10-17", "body": body}
 
 
+def test_set_reads_base_and_body_from_stdin(vault, monkeypatch, capsys):
+    # Hammerspoon's hs.task decomposes accented letters in arguments (ş -> s + U+0327), so a note holding
+    # one never matched its base and every save was a conflict. The panel sends both through stdin instead.
+    p = vault / "2026-10-17.md"
+    p.write_text("Zürich café\n", encoding="utf-8")
+    body = "Zürich café\n- [ ] stamps\n"
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"base": "Zürich café\n", "body": body})))
+    run_main(monkeypatch, "--set", "2026-10-17")
+    assert p.read_text(encoding="utf-8") == body
+    assert json.loads(capsys.readouterr().out) == {"date": "2026-10-17", "body": body}
+
+
+def test_set_from_stdin_still_refuses_when_note_changed_elsewhere(vault, monkeypatch, capsys):
+    p = vault / "2026-10-17.md"
+    p.write_text("edited in obsidian\n")
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"base": "old\n", "body": "new"})))
+    with pytest.raises(SystemExit) as exc:
+        run_main(monkeypatch, "--set", "2026-10-17")
+    assert exc.value.code == 3
+    assert p.read_text() == "edited in obsidian\n"
+
+
 def test_set_refuses_when_note_changed_elsewhere(vault, monkeypatch, capsys):
     p = vault / "2026-10-17.md"
     p.write_text("edited in obsidian\n")
@@ -160,3 +182,38 @@ def test_set_a_year_note_changed_elsewhere_is_a_conflict(years, monkeypatch, cap
 def test_doctor_prints_where_year_notes_go(years, monkeypatch, capsys):
     run_main(monkeypatch, "--doctor")
     assert str(years / f"{date.today().year}.md") in capsys.readouterr().out
+
+
+# ---- week (YYYY-Www) and month (YYYY-MM) notes ----
+
+@pytest.fixture
+def periods(vault, tmp_path):
+    s = capture.load_settings()
+    s.weeks, s.months = tmp_path / "Weeks", tmp_path / "Months"
+    return s
+
+
+def test_get_a_week_shows_a_missing_week_note_without_creating_it(periods, monkeypatch, capsys):
+    run_main(monkeypatch, "--get", "2026-W51")
+    assert not (periods.weeks / "2026-W51.md").exists()
+    assert json.loads(capsys.readouterr().out) == {"date": "2026-W51", "body": ""}
+
+
+def test_set_writes_week_and_month_notes(periods, monkeypatch, capsys):
+    run_main(monkeypatch, "--set", "2026-W51", "", "这周\n")
+    run_main(monkeypatch, "--set", "2026-12", "", "这个月\n")
+    assert (periods.weeks / "2026-W51.md").read_text() == "这周\n"
+    assert (periods.months / "2026-12.md").read_text() == "这个月\n"
+
+
+def test_get_reads_an_existing_month_note(periods, monkeypatch, capsys):
+    periods.months.mkdir()
+    (periods.months / "2026-12.md").write_text("目标\n")
+    run_main(monkeypatch, "--get", "2026-12")
+    assert json.loads(capsys.readouterr().out) == {"date": "2026-12", "body": "目标\n"}
+
+
+def test_doctor_prints_where_week_and_month_notes_go(periods, monkeypatch, capsys):
+    run_main(monkeypatch, "--doctor")
+    out = capsys.readouterr().out
+    assert str(periods.weeks) in out and str(periods.months) in out

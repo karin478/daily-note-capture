@@ -41,7 +41,10 @@ local function load(day, create)
     if code == 0 then
       js("loadNote", out)
       js("setZoom", tostring(hs.settings.get(ZOOM_KEY) or 1))
-    else hs.alert.show("✗ 读取日报失败：" .. (err or ""), 5) end
+    else
+      hs.alert.show("✗ 读取日报失败：" .. (err or ""), 5)
+      js("loadFailed", hs.json.encode({ err or "" }):sub(2, -2)) -- the page stays on the note it has
+    end
   end)
 end
 
@@ -114,7 +117,10 @@ local function openBook(msg)
   if book.key then remember(book.key) end
   run({ SCRIPT, "--book-open" }, function(code, out, err)
     if code == 0 then js("loadBook", out)
-    else hs.alert.show("✗ 打开书失败：" .. (err or ""), 5) end
+    else
+      hs.alert.show("✗ 打开书失败：" .. (err or ""), 5)
+      js("loadFailed", hs.json.encode({ err or "" }):sub(2, -2))
+    end
   end, hs.json.encode(book))
 end
 
@@ -132,8 +138,11 @@ local function doubanSearch(msg)
 end
 
 local function save(msg)
-  -- a book's note names its cover to copy in, until the copy is made
-  run({ SCRIPT, "--set", msg.date, msg.base, msg.body, msg.coverSrc, msg.coverRel }, function(code, out, err)
+  -- a book's note names its cover to copy in, until the copy is made.
+  -- The note goes through stdin: hs.task arguments come out with accented letters decomposed (ş -> s + ̧),
+  -- so a note holding one would never equal its base and every save would be a conflict.
+  local note = hs.json.encode({ base = msg.base, body = msg.body, coverSrc = msg.coverSrc, coverRel = msg.coverRel })
+  run({ SCRIPT, "--set", msg.date }, function(code, out, err)
     if code == 0 then
       js("saved", out)
     elseif code == 3 then
@@ -141,6 +150,21 @@ local function save(msg)
     else
       js("saveFailed", hs.json.encode({ err or "" }):sub(2, -2))
     end
+  end, note)
+end
+
+-- ＋ in the header: the name a new one gets by default, for the name box.
+local function mapName(msg)
+  run({ SCRIPT, "--map-name", msg.kind or "", msg.date or "" }, function(code, out)
+    if code == 0 then js("mapName", out) end
+  end)
+end
+
+-- Creating it: the page links the new file into the note, then asks to open it in Obsidian.
+local function newMap(msg)
+  run({ SCRIPT, "--new-map", msg.kind or "", msg.date or "", msg.name or "" }, function(code, out, err)
+    if code == 0 then js("mapCreated", out)
+    else js("mapFailed", hs.json.encode({ err or "" }):sub(2, -2)) end
   end)
 end
 
@@ -151,7 +175,7 @@ local function attach(msg)
       saved.id = msg.id
       js("attached", hs.json.encode(saved))
     else
-      js("saveFailed", hs.json.encode({ "附件保存失败 " .. (err or "") }):sub(2, -2))
+      js("attachFailed", hs.json.encode({ "附件保存失败 " .. (err or "") }):sub(2, -2))
     end
   end, msg.data)
 end
@@ -240,12 +264,17 @@ end
 
 local function open(msg)
   local url = msg.url
-  if not url and msg.target and index then
-    url = "obsidian://open?vault=" .. hs.http.encodeForQuery(index.vaultName) .. "&file=" .. hs.http.encodeForQuery(msg.target)
+  -- the index may still be building after a reload: a new mind map / canvas says its vault itself
+  local vault = (index and index.vaultName) or msg.vault
+  if not url and msg.target and vault then
+    url = "obsidian://open?vault=" .. hs.http.encodeForQuery(vault) .. "&file=" .. hs.http.encodeForQuery(msg.target)
   end
+  if msg.notice then hs.alert.show(msg.notice, 4) end
   if url then
     hide(false)
-    hs.urlevent.openURL(url)
+    -- a file made a moment ago: Obsidian only opens it once it has noticed the file
+    if msg.fresh then hs.timer.doAfter(0.6, function() hs.urlevent.openURL(url) end)
+    else hs.urlevent.openURL(url) end
   end
 end
 
@@ -256,6 +285,8 @@ local handlers = {
   resize = function(msg) resize(msg.edge or "rb") end,
   load = function(msg) load(msg.date, msg.create) end,
   attach = attach,
+  newMap = newMap,
+  mapName = mapName,
   open = open,
   openBook = openBook,
   covers = covers,

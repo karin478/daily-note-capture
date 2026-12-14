@@ -112,6 +112,19 @@ def test_set_creates_book_note_and_copies_cover(books, tmp_path, monkeypatch):
     assert (books.books.folder / "封面" / "新书.jpg").read_bytes() == b"jpg"
 
 
+def test_set_from_stdin_creates_book_note_and_copies_cover(books, tmp_path, monkeypatch):
+    import io
+    cover = tmp_path / "cache" / "covers" / "db_1.jpg"
+    cover.parent.mkdir(parents=True)
+    cover.write_bytes(b"jpg")
+    body = '---\ncover: "[[Reading/Books/封面/Café.jpg]]"\n---\n# Café\n'
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(
+        {"base": body, "body": body + "想法\n", "coverSrc": str(cover), "coverRel": "Reading/Books/封面/Café.jpg"})))
+    run_main(monkeypatch, "--set", "book:Reading/Books/Café.md")
+    assert (books.books.folder / "Café.md").read_text() == body + "想法\n"
+    assert (books.books.folder / "封面" / "Café.jpg").read_bytes() == b"jpg"
+
+
 def test_set_book_note_conflict_exits_3(books, monkeypatch):
     note = books.books.folder / "茶馆.md"
     note.write_text("别处改过\n", encoding="utf-8")
