@@ -116,7 +116,7 @@ export function createShelf(root, { post, onOpen }) {
       if (acts.includes('swap')) row.append(small('换一本', () => planAct(['swap', period.no, pin.line]), '从这条线随机换一本'));
       if (acts.includes('unavailable')) {
         row.append(small('没资源', () => planAct(['swap', period.no, pin.line, '--unavailable']),
-          '找不到电子版也没有纸质书：以后不再抽到它，并换一本'));
+          '找不到电子版也没有纸质书：标记一下，并换一本'));
       }
       el.append(row);
     }
