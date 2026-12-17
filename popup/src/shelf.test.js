@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { arrange, fileUrl, mergeDouban, normalizeQuery, placeholderHue, primaryAuthor, withOpened } from './shelf.js';
+import { arrange, doubanUrl, fileUrl, mergeDouban, normalizeQuery, pickPeriod, placeholderHue, planBooks, primaryAuthor, withOpened } from './shelf.js';
 
 const book = (key, title, extra = {}) => ({ key, title, author: null, doubanId: null, aliases: [], text: '', ...extra });
 const BOOKS = [
@@ -74,4 +74,60 @@ test('a book opened from Douban joins the shelf, so it shows among the recent on
   const shelf = withOpened(BOOKS, [extra, BOOKS[0]]);
   assert.deepEqual(keys(shelf), ['db:9', ...keys(BOOKS)]);
   assert.deepEqual(keys(arrange(shelf, '', { 'db:9': 5 }).recent), ['db:9']);
+});
+
+test('an empty search puts pinned books first, in their own order, and lists them nowhere else', () => {
+  const { pinned, recent, all } = arrange(BOOKS, '', { 'db:2': 200, 'db:4': 100 }, ['db:4', 'db:1']);
+  assert.deepEqual(keys(pinned), ['db:4', 'db:1']);
+  assert.deepEqual(keys(recent), ['db:2']);
+  assert.deepEqual(keys(all), ['db:3', 'wr:5']);
+});
+
+test('a search ignores pinning', () => {
+  const { pinned, all } = arrange(BOOKS, '神话', {}, ['db:1']);
+  assert.deepEqual(pinned, []);
+  assert.deepEqual(keys(all), ['db:2', 'db:1', 'wr:5']);
+});
+
+test('a pinned key the shelf lacks is skipped', () => {
+  assert.deepEqual(keys(arrange(BOOKS, '', {}, ['db:404', 'db:3']).pinned), ['db:3']);
+});
+
+test('without pins nothing is pinned', () => {
+  assert.deepEqual(arrange(BOOKS, '', {}).pinned, []);
+});
+
+test('a Douban book links to its page', () => {
+  assert.equal(doubanUrl({ doubanId: '39074772' }), 'https://book.douban.com/subject/39074772/');
+  assert.equal(doubanUrl({ doubanId: null }), null);
+});
+
+const PLAN = {
+  current: 2,
+  periods: [
+    { no: 1, state: 'done', label: '第 1 期 · 已完成', books: [], actions: [], bookActions: [] },
+    { no: 2, state: 'active', label: '第 2 期 · 进行中', actions: [], bookActions: [], books: [
+      { doubanId: '22', line: '速读', badge: '⚡ 速读', status: '预计 3 小时', state: 'todo', title: '神话与人别名',
+        url: 'https://book.douban.com/subject/22/' },
+      { doubanId: '99', line: '学习', badge: '📚 学习', status: '读到 200 页', state: 'todo', title: '书架上没有',
+        author: '某人', coverUrl: 'https://img/99.jpg', url: 'https://book.douban.com/subject/99/' },
+    ] },
+    { no: 3, state: 'draft', label: '第 3 期 · 草稿', books: [], actions: ['roll', 'start'], bookActions: ['swap'] },
+  ],
+};
+
+test('a period shows the current one unless another is being looked at', () => {
+  assert.equal(pickPeriod(PLAN, null).no, 2);
+  assert.equal(pickPeriod(PLAN, 3).no, 3);
+  assert.equal(pickPeriod(PLAN, 7).no, 2);
+  assert.equal(pickPeriod({ periods: [] }, null), null);
+  assert.equal(pickPeriod(null, null), null);
+});
+
+test('a period finds its books on the shelf by Douban id or alias, and makes a card for the rest', () => {
+  const [a, b] = planBooks(pickPeriod(PLAN, null), BOOKS);
+  assert.equal(a.book.key, 'db:2');
+  assert.deepEqual([a.pin.badge, a.pin.status, a.pin.line], ['⚡ 速读', '预计 3 小时', '速读']);
+  assert.deepEqual([b.book.key, b.book.title, b.book.author, b.book.doubanId, b.book.coverUrl],
+    ['db:99', '书架上没有', '某人', '99', 'https://img/99.jpg']);
 });

@@ -1,3 +1,4 @@
+import io
 import json
 from pathlib import Path
 
@@ -46,6 +47,66 @@ def test_books_command_writes_catalog(books, tmp_path, monkeypatch):
     assert [b["key"] for b in written["books"]] == ["db:1"]
     assert (written["section"], written["doubanSearch"]) == ("边读边想", True)
     assert not out.with_suffix(".tmp").exists()
+
+
+# ---- the reading plan: a command of the user's own, run with the panel's arguments ----
+
+FAKE_PLAN = """import json, sys
+args = sys.argv[1:]
+if args[:1] == ["boom"]:
+    print("第 9 期不存在", file=sys.stderr)
+    sys.exit(1)
+if args[:1] == ["junk"]:
+    print("not json")
+    sys.exit(0)
+print(json.dumps({"periods": [], "current": None, "args": args}, ensure_ascii=False))
+"""
+
+
+def plan_books(books, tmp_path):
+    import sys
+    script = tmp_path / "plan.py"
+    script.write_text(FAKE_PLAN)
+    books.books.plan_command = [sys.executable, str(script)]
+
+
+def run_plan(monkeypatch, capsys, args):
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"args": args}, ensure_ascii=False)))
+    run_main(monkeypatch, "--plan")
+    return capsys.readouterr()
+
+
+def test_plan_runs_the_command_with_the_panels_arguments(books, tmp_path, monkeypatch, capsys):
+    plan_books(books, tmp_path)
+    out = json.loads(run_plan(monkeypatch, capsys, ["swap", "1", "速读", "--unavailable"]).out)
+    assert out["args"] == ["swap", "1", "速读", "--unavailable"]
+
+
+def test_plan_without_arguments_shows(books, tmp_path, monkeypatch, capsys):
+    plan_books(books, tmp_path)
+    assert json.loads(run_plan(monkeypatch, capsys, []).out)["args"] == ["show"]
+
+
+def test_plan_failure_exits_1_with_the_commands_message(books, tmp_path, monkeypatch, capsys):
+    plan_books(books, tmp_path)
+    with pytest.raises(SystemExit) as exc:
+        run_plan(monkeypatch, capsys, ["boom"])
+    assert exc.value.code == 1
+    assert "第 9 期不存在" in capsys.readouterr().err
+
+
+def test_plan_output_that_is_not_json_is_a_failure(books, tmp_path, monkeypatch, capsys):
+    plan_books(books, tmp_path)
+    with pytest.raises(SystemExit) as exc:
+        run_plan(monkeypatch, capsys, ["junk"])
+    assert exc.value.code == 1
+
+
+def test_plan_not_configured_exits_2(books, monkeypatch, capsys):
+    books.books.plan_command = None
+    with pytest.raises(SystemExit) as exc:
+        run_plan(monkeypatch, capsys, [])
+    assert exc.value.code == 2
 
 
 def test_books_command_without_config_exits_2(books, tmp_path, monkeypatch, capsys):

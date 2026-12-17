@@ -91,6 +91,7 @@ class BooksConfig:
     template: Path | None = None
     section: str = "边读边想"
     cover_folder: str = "封面"
+    plan_command: list | None = None  # a reading plan shown above the shelf: argv run as `<argv> show` etc.
 
 
 @dataclass
@@ -206,9 +207,14 @@ def _books(vault, books):
         if source.get("kind") not in BOOK_KINDS:
             raise SetupError(f"书目来源的 kind 不认识：{source.get('kind')}（只支持 {' / '.join(BOOK_KINDS)}）")
         sources.append(BookSource(vault / Path(source["path"]).expanduser(), source["kind"], source.get("label") or ""))
+    command = (books.get("plan") or {}).get("command")
+    if command is not None and not (isinstance(command, list) and command and all(isinstance(w, str) for w in command)):
+        raise SetupError(f"书模式的 plan.command 要写成命令和参数的列表，如 [\"python3\", \"plan.py\"]：{CONFIG}")
     return BooksConfig(folder=vault / books["folder"].strip("/"), sources=sources,
                        douban_search=books.get("douban_search", True), template=_md(vault, books.get("template")),
-                       section=books.get("section") or "边读边想", cover_folder=books.get("cover_folder") or "封面")
+                       section=books.get("section") or "边读边想", cover_folder=books.get("cover_folder") or "封面",
+                       plan_command=[str(Path(w).expanduser()) if w.startswith("~") else w for w in command]
+                       if command else None)
 
 
 def load(config_path=CONFIG, obsidian_json=OBSIDIAN):

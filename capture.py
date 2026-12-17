@@ -11,6 +11,7 @@ Usage: python capture.py "text"   (or pipe text on stdin)
        python capture.py --index OUT.json               write note names, file paths and tags for the panel
        python capture.py --doctor                       show which vault, folder, template and format are used
        python capture.py --books OUT.json               write the book catalog for the panel's 书 mode
+       python capture.py --plan < ARGS.json               run the reading plan command ({"args": [...]}), print its JSON
        python capture.py --covers OUT.json < ITEMS.json  download covers ([{"key", "url"}]) -> {key: path or null}
        python capture.py --douban-search Q              -> {"q", "items"} or {"q", "error": true}
        python capture.py --book-open < BOOK.json         -> {"date": "book:PATH", "body", "exists", "coverRel", "coverSrc"}
@@ -26,6 +27,7 @@ import base64
 import json
 import re
 import shutil
+import subprocess
 import sys
 from datetime import date, datetime
 from pathlib import Path
@@ -158,6 +160,27 @@ def _books(settings):
     return settings.books
 
 
+def _plan(books, args):
+    """Run the reading plan's own command (its args come through stdin, like notes, so no letter is mangled) and
+    pass on its JSON; whatever it says on failure goes to stderr for the panel to show."""
+    if not books.plan_command:
+        print("没有配置阅读计划（config.json 的 books.plan）", file=sys.stderr)
+        sys.exit(2)
+    try:
+        done = subprocess.run([*books.plan_command, *map(str, args)], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        print(f"阅读计划运行失败：{err}", file=sys.stderr)
+        sys.exit(1)
+    if done.returncode != 0:
+        print(done.stderr.strip() or f"阅读计划运行失败（退出码 {done.returncode}）", file=sys.stderr)
+        sys.exit(1)
+    try:
+        print(json.dumps(json.loads(done.stdout), ensure_ascii=False))
+    except ValueError:
+        print("阅读计划的输出不是 JSON", file=sys.stderr)
+        sys.exit(1)
+
+
 def _write_json(target, data):
     """Big results go through a file: hs.task pipes don't carry hundreds of KB intact."""
     target = Path(target)
@@ -193,7 +216,7 @@ def run(settings, args):
         books = _books(settings)
         target = Path(args[1])
         _write_json(target, {"books": build_catalog(books, vault, target.parent), "section": books.section,
-                             "doubanSearch": books.douban_search})
+                             "doubanSearch": books.douban_search, "plan": books.plan_command is not None})
         return
     if args[:1] == ["--covers"]:
         target = Path(args[1])
@@ -205,6 +228,9 @@ def run(settings, args):
             print(json.dumps({"q": q, "items": douban_search(q, CACHE)}, ensure_ascii=False))
         except SearchError:
             print(json.dumps({"q": q, "error": True}, ensure_ascii=False))
+        return
+    if args[:1] == ["--plan"]:
+        _plan(_books(settings), json.loads(sys.stdin.read() or "{}").get("args") or ["show"])
         return
     if args[:1] == ["--book-open"]:
         _book_open(settings, json.loads(sys.stdin.read()))

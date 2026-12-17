@@ -603,8 +603,11 @@ window.setBooks = (data) => {
   books = data;
   document.querySelector('[data-mode="book"]').hidden = false;
   shelf.setBooks(data.books, data.doubanSearch);
+  if (data.plan) post({ action: 'plan', args: ['show'] }); // the reading plan, if the config names one
 };
 window.setRecents = (recents) => shelf.setRecents(recents);
+window.setPlan = (plan) => shelf.setPlan(plan);
+window.planError = (message) => shelf.planError(message);
 window.coversLoaded = (paths) => shelf.coversLoaded(paths);
 window.doubanResults = (result) => shelf.doubanResults(result);
 

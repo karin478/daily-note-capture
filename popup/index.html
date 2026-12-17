@@ -99,6 +99,26 @@
   .shelf-book:focus { outline:none; }
   .shelf-title { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .shelf-end { height:1px; }
+  .shelf-face { position:relative; }
+  .shelf-pinned { grid-template-columns:repeat(auto-fill, minmax(120px, 1fr)); }
+  .shelf-badge { position:absolute; top:6px; left:6px; max-width:calc(100% - 12px); padding:1px 6px; border-radius:9px;
+                 font-size:11px; color:#fff; background:rgba(0,0,0,.6); white-space:nowrap; overflow:hidden;
+                 text-overflow:ellipsis; }
+  .shelf-douban { position:absolute; right:6px; bottom:6px; padding:1px 6px; border-radius:9px; font-size:11px;
+                  color:#fff; background:#2e963d; opacity:.9; }
+  .shelf-douban:hover { opacity:1; text-decoration:underline; }
+  .plan-head { display:flex; align-items:center; gap:6px; margin:10px 2px 8px; color:var(--fg); font-size:13px; flex-wrap:wrap; }
+  .plan-label { font-weight:600; margin:0 2px; }
+  .plan-nav, .plan-btn { font:inherit; font-size:12px; color:var(--fg); background:var(--code); border:1px solid var(--line);
+                         border-radius:6px; padding:2px 8px; cursor:pointer; }
+  .plan-nav { padding:2px 7px; }
+  .plan-btn:first-of-type { margin-left:auto; }
+  .plan-nav:disabled, .plan-btn:disabled { opacity:.4; cursor:default; }
+  .plan-btn:not(:disabled):hover, .plan-nav:not(:disabled):hover { border-color:var(--accent); }
+  .shelf-acts { display:flex; justify-content:center; gap:6px; }
+  .shelf-act { color:var(--muted); font-size:11px; cursor:pointer; }
+  .shelf-act:hover { color:var(--accent); text-decoration:underline; }
+  .shelf-status { color:var(--muted); font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 </style>
 </head>
 <body>

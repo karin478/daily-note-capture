@@ -137,6 +137,17 @@ local function doubanSearch(msg)
   end)
 end
 
+-- The reading plan above the shelf: the panel's arguments go to capture.py --plan through stdin, its JSON comes back.
+local function plan(msg)
+  run({ SCRIPT, "--plan" }, function(code, out, err)
+    if code == 0 then
+      js("setPlan", out)
+    else
+      js("planError", hs.json.encode({ (err or ""):gsub("%s+$", "") }):sub(2, -2))
+    end
+  end, hs.json.encode({ args = msg.args or { "show" } }))
+end
+
 local function save(msg)
   -- a book's note names its cover to copy in, until the copy is made.
   -- The note goes through stdin: hs.task arguments come out with accented letters decomposed (ş -> s + ̧),
@@ -291,6 +302,7 @@ local handlers = {
   openBook = openBook,
   covers = covers,
   doubanSearch = doubanSearch,
+  plan = plan,
   zoom = function(msg) hs.settings.set(ZOOM_KEY, msg.level) end,
   focus = function(msg) focused = msg.focused and visible end,
 }

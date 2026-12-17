@@ -207,6 +207,21 @@ def test_books_unknown_kind_is_setup_error(home):
         book_settings(home, {"folder": "R", "sources": [{"path": "a.json", "kind": "goodreads", "label": "x"}]})
 
 
+def test_books_plan_command_is_kept_with_home_expanded(home):
+    _, s = book_settings(home, {"folder": "R", "sources": [], "plan": {"command": ["python3", "~/plan.py"]}})
+    assert s.books.plan_command == ["python3", str(Path("~/plan.py").expanduser())]
+
+
+def test_books_plan_absent_means_none(home):
+    _, s = book_settings(home, {"folder": "R", "sources": []})
+    assert s.books.plan_command is None
+
+
+def test_books_plan_command_must_be_a_list_of_words(home):
+    with pytest.raises(SetupError, match="plan"):
+        book_settings(home, {"folder": "R", "sources": [], "plan": {"command": "python3 plan.py"}})
+
+
 def test_books_without_folder_is_setup_error(home):
     with pytest.raises(SetupError, match="folder"):
         book_settings(home, {"sources": []})

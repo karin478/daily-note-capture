@@ -14,18 +14,24 @@ function rank(book, q) {
   return -1;
 }
 
-// books: the catalog in its own order; recents: { key: when it was last opened }.
-export function arrange(books, query, recents) {
+// books: the catalog in its own order; recents: { key: when it was last opened }; pins: keys shown first,
+// in their own order, when nothing is searched.
+export function arrange(books, query, recents, pins = []) {
   const q = normalizeQuery(query);
   const opened = (b) => recents[b.key] ?? -Infinity;
   if (!q) {
-    const recent = books.filter((b) => b.key in recents).sort((a, b) => opened(b) - opened(a));
-    return { recent, all: books.filter((b) => !(b.key in recents)) };
+    const byKey = new Map(books.map((b) => [b.key, b]));
+    const pinned = pins.map((k) => byKey.get(k)).filter(Boolean);
+    const rest = books.filter((b) => !pinned.includes(b));
+    const recent = rest.filter((b) => b.key in recents).sort((a, b) => opened(b) - opened(a));
+    return { pinned, recent, all: rest.filter((b) => !(b.key in recents)) };
   }
   const hits = books.map((book, i) => ({ book, i, r: rank(book, q) })).filter((h) => h.r >= 0);
   hits.sort((a, b) => a.r - b.r || opened(b.book) - opened(a.book) || a.i - b.i);
-  return { recent: [], all: hits.map((h) => h.book) };
+  return { pinned: [], recent: [], all: hits.map((h) => h.book) };
 }
+
+export const doubanUrl = (book) => (book.doubanId ? `https://book.douban.com/subject/${book.doubanId}/` : null);
 
 // books.primary_author: the first author, without nationality marks, spaces or dot styles.
 export const primaryAuthor = (s) =>
@@ -61,3 +67,22 @@ export const withOpened = (books, opened) => {
   const known = new Set(books.map((b) => b.key));
   return [...opened.filter((b) => !known.has(b.key)), ...books];
 };
+
+// ---- the reading plan above the shelf ----
+
+// The period to show: the one being looked at if it still exists, else the plan's current one.
+export function pickPeriod(plan, viewing) {
+  const periods = plan?.periods ?? [];
+  return periods.find((p) => p.no === viewing) ?? periods.find((p) => p.no === plan.current) ?? periods.at(-1) ?? null;
+}
+
+// A period's books as shelf cards: the catalog's own book when it has the Douban id, else one made from the plan.
+export function planBooks(period, books) {
+  const byId = new Map();
+  for (const b of books) for (const id of [b.doubanId, ...(b.aliases ?? [])]) if (id) byId.set(id, b);
+  return (period?.books ?? []).map((p) => ({
+    book: byId.get(p.doubanId) ?? { key: 'db:' + p.doubanId, title: p.title ?? p.doubanId, author: p.author ?? null,
+      doubanId: p.doubanId, aliases: [], coverUrl: p.coverUrl ?? null, cover: null, source: '阅读计划', text: '' },
+    pin: { badge: p.badge, status: p.status, line: p.line, state: p.state },
+  }));
+}
