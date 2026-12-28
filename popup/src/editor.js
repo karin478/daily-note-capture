@@ -1,3 +1,5 @@
+import {createCanvas} from './canvas.js';
+import {channel} from './canvas-sync.js';
 // The panel's editor: a whole daily, weekly, monthly, yearly or book note as plain markdown, rendered Obsidian-style, autosaved.
 // 书 mode adds a shelf of books in front of the editor.
 import { Compartment, EditorState, Transaction } from '@codemirror/state';
@@ -9,6 +11,7 @@ import { tags as t } from '@lezer/highlight';
 import { deleteMarkupBackward } from '@codemirror/lang-markdown';
 import { markdownExtension, newlineInList, previewRanges, toggleTask } from './preview.js';
 import { clock, isoDay } from './timeline.js';
+import { stampNow, whenCompletions } from './when.js';
 import { current, isBook, isYear, kindOf, monthOf, shift, title, weekOf, yearOf } from './period.js';
 import { prepareBookNote } from './booknote.js';
 import { lineChanges, merge3 } from './merge.js';
@@ -26,7 +29,11 @@ const SAVE_DELAY = 400;
 const MAX_ATTACHMENT = 50 * 1024 * 1024;
 const post = (msg) => window.webkit?.messageHandlers?.note?.postMessage(msg);
 const $ = (id) => document.getElementById(id);
-const setStatus = (text) => { $('status').textContent = text; };
+let canvas = null;
+const setStatus = (text) => {
+  $('status').textContent = text;
+  canvas?.updateJournal();
+};
 
 // Vault index from Hammerspoon: note names, file paths and tags.
 let index = { vault: '', notes: [], files: {}, tags: [] };
@@ -84,6 +91,18 @@ class Embed extends WidgetType {
   ignoreEvent() { return false; }
 }
 
+class When extends WidgetType {
+  constructor(label, state) { super(); this.label = label; this.state = state; }
+  eq(other) { return other.label === this.label && other.state === this.state; }
+  toDOM() {
+    const chip = document.createElement('span');
+    chip.className = 'cm-when ' + this.state;
+    chip.textContent = this.label;
+    return chip;
+  }
+  ignoreEvent() { return false; }
+}
+
 function decorations(state) {
   const bullet = Decoration.replace({ widget: new Bullet() });
   const decos = previewRanges(state).map((r) => {
@@ -97,6 +116,7 @@ function decorations(state) {
         return Decoration.mark({ class: 'cm-wikilink', attributes }).range(r.from, r.to);
       }
       case 'highlight': return Decoration.mark({ class: 'cm-highlight' }).range(r.from, r.to);
+      case 'when': return Decoration.replace({ widget: new When(r.label, r.state) }).range(r.from, r.to);
       case 'time': return Decoration.mark({ class: 'cm-time' }).range(r.from, r.to);
       default: return Decoration.line({ class: r.cls }).range(r.from);
     }
@@ -175,6 +195,7 @@ function stayHere(message) {
   pending = null;
   clearTimeout(stepTimer);
   wantedDay = null;
+  loadingKey = null;
   if (noteDate !== null) {
     setLocked(false);
     renderTitle();
@@ -279,6 +300,7 @@ function openLink(e, v) {
   if (onCursorLine && !e.metaKey && !embed) return false;
   e.preventDefault();
   flush();
+  if (!canvas?.active && /\.canvas$/i.test(el.dataset.target || '') && !e.metaKey) { enterCanvas(el.dataset.target); return true; }
   post(el.dataset.url ? { action: 'open', url: el.dataset.url } : { action: 'open', target: el.dataset.target });
   return true;
 }
@@ -566,7 +588,9 @@ function showNote(date, body, shown = body, cursor = -1) {
 }
 
 window.loadNote = ({ date, body }) => {
-  if (date !== noteDate && date !== loadingKey) return; // overtaken: you moved on to another note meanwhile
+  // A late response for the old editor must not unlock it under a new date.
+  if (date !== (loadingKey ?? noteDate)) return;
+  loadingKey = null;
   if (date !== noteDate && unsaved()) { // typed into the note on screen meanwhile: save that first, then come back
     pending = { date };
     return flush();
@@ -650,7 +674,8 @@ window.mapCreated = ({ path, date, vault }) => {
   }
   view.dispatch(insertEmbed(view.state, path)); // a conflict on its save merges, so the link stays
   flush();
-  post(open);
+  if (/\.canvas$/i.test(path)) enterCanvas(path);
+  else post(open);
 };
 
 window.mapFailed = (message) => setStatus('新建失败：' + message);
@@ -670,16 +695,85 @@ window.conflict = (current) => {
   continuePending();
 };
 
-window.flush = flush;
+
+const bridge = channel(post);
+window.canvasReply = bridge.reply;
+function cardEditor(parent, doc, onChange) {
+  return new EditorView({
+    parent, root: parent.getRootNode(), doc,
+    extensions: [
+      markdownExtension(), history(), drawSelection(), indentUnit.of('\t'), livePreview,
+      syntaxHighlighting(markdownStyle), EditorView.lineWrapping,
+      EditorView.contentAttributes.of({'aria-label':'卡片 Markdown',spellcheck:'false'}),
+      placeholder('写点什么…  @ 加时间'),
+      autocompletion({override:[
+        (c) => whenCompletions(c),
+        (c) => wikilinkCompletions(c, index.notes, Object.keys(index.files)),
+        (c) => tagCompletions(c, index.tags),
+      ], icons:false}),
+      keymap.of([
+        {key:'Enter', run:run(newlineInList)},
+        {key:'Mod-t', run:run((s) => s.update(s.replaceSelection(stampNow())))},
+        {key:'Backspace', run:deleteMarkupBackward},
+        indentWithTab, ...defaultKeymap, ...historyKeymap,
+      ]),
+      EditorView.updateListener.of((u)=>{if (u.docChanged) onChange(u.state.doc.toString());}),
+    ],
+  });
+}
+function enterCanvas(path) {
+  closeAddMenu();
+  flush();
+  if (!canvas) canvas = createCanvas($('panels'), {
+    post, request:bridge.request, attach:bridge.attach, cardEditor,
+    files:() => (index.notes || []).map(n => (n.folder ? n.folder + '/' : '')+n.name+'.md')
+      .filter(path=>! /(?:^|\/)(?:_trash|private|私密)\//i.test(path)),
+    noteKey:()=>noteDate,
+    journalState(key) {
+      return { ready: noteDate === key && !locked && !onShelf,
+        waiting: !!loadingKey || !!pending || !!wantedDay, status: $('status').textContent };
+    },
+    loadNote(key) {
+      if (key === noteDate && !onShelf && !locked && !wantedDay && !loadingKey) return;
+      clearTimeout(stepTimer);
+      wantedDay=key; renderTitle(key);
+      goToDay(key,false);
+    },
+    selection(key) {
+      if (locked || onShelf || key !== noteDate) return '';
+      const {from,to,head}=view.state.selection.main;
+      return (from!==to?view.state.sliceDoc(from,to):view.state.doc.lineAt(head).text).trim();
+    },
+    noteFocused:()=>view.hasFocus,
+    measure:()=>requestAnimationFrame(()=>view.requestMeasure()),
+    flushNote:flush,
+    returnToEditor(){
+      view.requestMeasure();
+      if (onShelf || noteDate) renderMode();
+      window.focusEditor();
+      if (!onShelf && noteDate && !isBook(noteDate) && !unsaved() && !inflight) goToDay(noteDate);
+    }
+  });
+  view.contentDOM.blur();
+  canvas.start(path);
+}
+$('canvasMode').title = '打开自由画布 ⌘⇧C';
+$('canvasMode').addEventListener('click',()=>enterCanvas());
+window.flush = () => { flush(); if(canvas?.active)canvas.pause(); };
+window.panelCanReload = () => !unsaved() && !inflight && !naming && !pendingAttachments.size && (!canvas || canvas.canReload());
+
+
 // Opening the panel shows today's note, or this year's if you left it on a year; in 书 mode the shelf,
 // or the book you were in (a new day gets its date).
 window.reopen = () => {
+  if (canvas?.active) return canvas.resume();
   closeAddMenu();
   if (onShelf) return showShelf();
   if (isBook(noteDate ?? '') && book?.entry) return openBook(book.entry);
   switchTo(current(shown() ?? isoDay()));
 };
 window.focusEditor = () => {
+  if (canvas?.active) return canvas.focus();
   if (onShelf) return shelf.focus();
   view.focus();
   if (!view.hasFocus) setTimeout(() => view.focus(), 30);
@@ -732,6 +826,30 @@ window.addEventListener('focus', () => post({ action: 'focus', focused: true }))
 window.addEventListener('blur', () => post({ action: 'focus', focused: false }));
 
 document.addEventListener('keydown', (e) => {
+  if (canvas?.active) {
+    if (e.metaKey && e.shiftKey && e.code==='KeyC' && !imeKey(e)) {
+      e.preventDefault(); e.stopPropagation(); canvas.exit();
+    } else if (e.target.closest?.('#editor')) {
+      const step = dayStep(e);
+      if (step) { e.preventDefault(); e.stopPropagation(); canvas.step(step); return; }
+      if (e.key === 'Escape' && !imeKey(e) && !document.querySelector('.cm-tooltip-autocomplete')) {
+        e.preventDefault(); flush(); post({action:'hide'});
+      }
+      if (e.metaKey && e.shiftKey && e.key.toLowerCase()==='v') plainPaste=true;
+    } else if (e.target === document.body) {
+      const stage = $('panels').shadowRoot?.querySelector('#stage');
+      if (stage && !imeKey(e)) {
+        stage.focus({preventScroll:true});
+        const allowed = stage.dispatchEvent(new KeyboardEvent('keydown', {key:e.key, code:e.code,
+          metaKey:e.metaKey,shiftKey:e.shiftKey,ctrlKey:e.ctrlKey,altKey:e.altKey,bubbles:true,cancelable:true}));
+        if (!allowed) e.preventDefault();
+      }
+    }
+    return;
+  }
+  if (e.metaKey && e.shiftKey && e.code==='KeyC' && !imeKey(e)) {
+    e.preventDefault(); e.stopPropagation(); enterCanvas(); return;
+  }
   if (zoomKey(e)) return;
   const step = dayStep(e);
   if (step) {

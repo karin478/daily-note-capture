@@ -13,6 +13,9 @@ local PAGE = "file://" .. ROOT:gsub(" ", "%%20") .. "/popup/index.html"
 local WIDTH, HEIGHT = 560, 680
 local MIN_W, MIN_H = 360, 260
 local FRAME_KEY = "notePopup.frame"
+local CANVAS_FRAME_KEY = "notePopup.canvasFrame"
+local wide = false
+local full = false -- a card is being read on the whole screen; the remembered size stays as it was
 local ZOOM_KEY = "notePopup.zoom"
 local CACHE = HOME .. "/Library/Caches/daily-note-capture"
 local INDEX_FILE = CACHE .. "/index.json"
@@ -191,6 +194,80 @@ local function attach(msg)
   end, msg.data)
 end
 
+-- Keep the original JSON string across the bridge. In particular, Lua tables
+-- cannot distinguish [] from {}, and neither the document nor its base fits
+-- reliably through hs.task's pipes. Each call owns a private scratch directory.
+local canvasJobs = {}
+
+local function canvasRequest(msg)
+  local id = msg.id
+  if type(id) ~= "number" or id < 0 or id > 9007199254740991 or id % 1 ~= 0 then return end
+  local job = {}
+  local function cleanup()
+    if job.dir then
+      os.remove(job.dir .. "/request.json")
+      os.remove(job.dir .. "/response.json")
+      os.remove(job.dir .. "/response.tmp")
+      hs.fs.rmdir(job.dir)
+    end
+  end
+  local function finish(raw, problem)
+    cleanup()
+    if not canvasJobs[job] then return end
+    canvasJobs[job] = nil
+    if job.timer then job.timer:stop() end
+    local ok, parsed = pcall(hs.json.decode, raw or "")
+    local result
+    if not problem and ok and type(parsed) == "table" then
+      -- Quote the data as a string. JSON.parse also treats __proto__ as
+      -- ordinary user data, unlike evaluating an object literal.
+      result = "JSON.parse(" .. hs.json.encode({raw}):sub(2, -2) .. ")"
+    else
+      result = hs.json.encode({error = problem or "画布没有返回有效数据，请重试"})
+    end
+    js("canvasReply", string.format("%.0f,", id) .. result)
+  end
+  canvasJobs[job] = true
+  local ok = pcall(function()
+    local args, output
+    if msg.action == "canvasAttach" then
+      args = {SCRIPT, "--attach", msg.name or "", msg.ext or "png"}
+    else
+      if type(msg.payload) ~= "string" then return finish(nil, "画布请求内容无效") end
+      local dir = hs.fs.temporaryDirectory():gsub("/$", "") .. "/daily-note-capture-" .. hs.host.uuid()
+      assert(hs.fs.mkdir(dir))
+      job.dir = dir
+      local input = dir .. "/request.json"
+      output = dir .. "/response.json"
+      local file = assert(io.open(input, "wb"))
+      local written = file:write(msg.payload)
+      assert(file:close() and written)
+      args = {SCRIPT, "--canvas", input, output}
+    end
+    job.task = assert(hs.task.new(PYTHON, function(code, out, err)
+      if not canvasJobs[job] then cleanup(); return end
+      if code ~= 0 then
+        local reason = (err or ""):match("([^\n]+)\n*$")
+        return finish(nil, (output and "画布操作失败" or "附件保存失败") .. (reason and "：" .. reason or ""))
+      end
+      if output then
+        local readOK, raw = pcall(readFile, output)
+        finish(readOK and raw or nil)
+      else
+        finish(out)
+      end
+    end, args))
+    if not output then job.task:setInput(assert(msg.data)) end
+    job.timer = hs.timer.doAfter(30, function()
+      if not canvasJobs[job] then return end
+      pcall(function() job.task:terminate() end)
+      finish(nil, "画布操作超时，请先检查文件再重试")
+    end)
+    assert(job.task:start())
+  end)
+  if not ok then finish(nil, "画布任务未能启动，请检查临时目录和 Python 环境") end
+end
+
 ---------------------------------------------------------------------------------------------
 -- Window: show/hide, drag, resize, open links.
 
@@ -199,6 +276,7 @@ local function hide(returnFocus)
   visible, focused = false, false
   js("flush")
   panel:hide()
+  full = false -- the next show() goes back to the remembered size
   -- _activate skips activate()'s Accessibility lookups, which stall for seconds without that permission
   if returnFocus ~= false and previousApp then previousApp:_activate(false) end
 end
@@ -212,9 +290,11 @@ local function rect(f) return { x = f.x, y = f.y, w = f.w, h = f.h } end
 
 -- The size and spot you last left it at, carried over to `screen`.
 local function frameOn(screen)
+  if full then return screen:frame() end
   local screens = {}
   for _, s in ipairs(hs.screen.allScreens()) do screens[#screens + 1] = rect(s:frame()) end
-  local f = placement.place(hs.settings.get(FRAME_KEY), screens, rect(screen:frame()), { w = WIDTH, h = HEIGHT })
+  local size = wide and { w = 1160, h = 790 } or { w = WIDTH, h = HEIGHT }
+  local f = placement.place(hs.settings.get(wide and CANVAS_FRAME_KEY or FRAME_KEY), screens, rect(screen:frame()), size)
   return hs.geometry.rect(f.x, f.y, f.w, f.h)
 end
 
@@ -236,13 +316,33 @@ local function show()
 end
 
 local function saveFrame()
+  if full then return end
   local f = panel:frame()
-  hs.settings.set(FRAME_KEY, { x = f.x, y = f.y, w = f.w, h = f.h })
+  hs.settings.set(wide and CANVAS_FRAME_KEY or FRAME_KEY, rect(f))
+end
+
+local function canvasFrame(msg)
+  if type(msg.wide) ~= "boolean" or msg.wide == wide then return end
+  if mouseTimer then mouseTimer:stop(); mouseTimer = nil end
+  local screen = hs.screen.find(panel:frame()) or hs.screen.mainScreen()
+  saveFrame()
+  wide, full = msg.wide, false
+  panel:frame(frameOn(screen))
+end
+
+local function canvasFull(msg)
+  if type(msg.full) ~= "boolean" or msg.full == full or not wide then return end
+  if mouseTimer then mouseTimer:stop(); mouseTimer = nil end
+  local screen = hs.screen.find(panel:frame()) or hs.screen.mainScreen()
+  saveFrame()
+  full = msg.full
+  panel:frame(frameOn(screen))
 end
 
 -- Follow the mouse until the left button is released. Polling avoids hs.eventtap, which
 -- needs Accessibility permission.
 local function followMouse(apply)
+  if full then return end
   if mouseTimer then mouseTimer:stop() end
   local start, origin = hs.mouse.absolutePosition(), panel:frame()
   mouseTimer = hs.timer.doEvery(1 / 120, function()
@@ -290,6 +390,10 @@ local function open(msg)
 end
 
 local handlers = {
+  canvas = canvasRequest,
+  canvasAttach = canvasRequest,
+  canvasFrame = canvasFrame,
+  canvasFull = canvasFull,
   save = save,
   hide = function() hide() end,
   drag = drag,

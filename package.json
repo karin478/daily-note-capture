@@ -2,9 +2,9 @@
   "name": "daily-note-capture",
   "private": true,
   "scripts": {
-    "build": "esbuild popup/src/editor.js --bundle --format=iife --minify --outfile=popup/editor.bundle.js",
+    "build": "esbuild popup/src/editor.js --bundle --format=iife --minify --loader:.css=text --loader:.svg=dataurl --outfile=popup/editor.bundle.js",
     "test:js": "node --test popup/src/*.test.js",
-    "test:lua": "luajit tests/placement_test.lua && luajit tests/hotkey_test.lua"
+    "test:lua": "luajit tests/placement_test.lua && luajit tests/hotkey_test.lua && luajit tests/canvas_bridge_test.lua"
   },
   "dependencies": {
     "@codemirror/autocomplete": "6.20.3",

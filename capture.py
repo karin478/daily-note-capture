@@ -9,6 +9,7 @@ Usage: python capture.py "text"   (or pipe text on stdin)
        python capture.py --set DATE < {"base", "body"[, "coverSrc", "coverRel"]}   the same, from stdin (the panel)
        python capture.py --attach NAME [EXT] < base64   save a pasted/dropped file where Obsidian puts attachments
        python capture.py --index OUT.json               write note names, file paths and tags for the panel
+       python capture.py --canvas REQUEST.json RESPONSE.json   read/write a native canvas or a shared card
        python capture.py --doctor                       show which vault, folder, template and format are used
        python capture.py --books OUT.json               write the book catalog for the panel's 书 mode
        python capture.py --plan < ARGS.json               run the reading plan command ({"args": [...]}), print its JSON
@@ -201,13 +202,29 @@ def main():
 
 def run(settings, args):
     vault = settings.vault
+    if args[:1] == ["--canvas"]:
+        from canvas_store import handle
+        try:
+            request = json.loads(Path(args[1]).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            result = {"error": "无法读取画布请求"}
+        else:
+            result = handle(settings, request, _note)
+        _write_json(args[2], result)
+        return
     if args[:1] == ["--doctor"]:
         _doctor(settings)
         return
     if args[:1] == ["--attach"]:
         name = args[1] or pasted_image_name(datetime.now(), args[2] if len(args) > 2 else "png")
         data = base64.b64decode(sys.stdin.read())
-        print(json.dumps(save_attachment(attachment_folder(vault, settings.diary), name, data), ensure_ascii=False))
+        folder = attachment_folder(vault, settings.diary).resolve()
+        if not folder.is_relative_to(vault.resolve()):
+            print("附件目录必须在笔记库内", file=sys.stderr)
+            sys.exit(2)
+        saved = save_attachment(folder, name, data)
+        saved["vaultPath"] = Path(saved["path"]).relative_to(vault.resolve()).as_posix()
+        print(json.dumps(saved, ensure_ascii=False))
         return
     if args[:1] == ["--index"]:
         _write_json(args[1], {**vault_index(vault), "vaultName": vault.name, "mapKinds": available_kinds(vault)})

@@ -40,11 +40,16 @@ def save_attachment(folder, name, data):
     name = Path(name).name
     stem, suffix = Path(name).stem, Path(name).suffix
     target, n = folder / name, 0
-    while target.exists():
-        n += 1
-        target = folder / f"{stem} {n}{suffix}"
-    target.write_bytes(data)
-    return {"name": target.name, "path": str(target)}
+    # A second paste may choose the same name before the first has finished.
+    # Exclusive creation also skips dangling symlinks instead of following one.
+    while True:
+        try:
+            with target.open("xb") as f:
+                f.write(data)
+            return {"name": target.name, "path": str(target)}
+        except FileExistsError:
+            n += 1
+            target = folder / f"{stem} {n}{suffix}"
 
 
 def _tags(text):

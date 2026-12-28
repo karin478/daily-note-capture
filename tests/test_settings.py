@@ -248,15 +248,15 @@ def test_iso_week_tokens_number_weeks_from_monday():
 
 
 def test_week_and_month_notes_follow_periodic_notes_settings(home):
-    vault = periodic_vault(home, weekly={"enabled": True, "folder": "常用/Weekly Note", "template": "T/周记", "format": ""},
-                           monthly={"enabled": True, "folder": "常用/Monthly Note", "template": "T/月记.md", "format": ""})
+    vault = periodic_vault(home, weekly={"enabled": True, "folder": "Notes/Weekly Note", "template": "T/周记", "format": ""},
+                           monthly={"enabled": True, "folder": "Notes/Monthly Note", "template": "T/月记.md", "format": ""})
     (vault / "T").mkdir()
     (vault / "T/周记.md").write_text("# {{title}} {{date}}\n")
     (vault / "T/月记.md").write_text("# {{title}}\n")
     s = settings(home)
-    assert s.week_path(2026, 51) == vault / "常用/Weekly Note/2026-W51.md"
+    assert s.week_path(2026, 51) == vault / "Notes/Weekly Note/2026-W51.md"
     assert s.week_template_text(2026, 51) == "# 2026-W51 2026-W51\n"
-    assert s.month_path(2026, 12) == vault / "常用/Monthly Note/2026-12.md"
+    assert s.month_path(2026, 12) == vault / "Notes/Monthly Note/2026-12.md"
     assert s.month_template_text(2026, 12) == "# 2026-12\n"
 
 

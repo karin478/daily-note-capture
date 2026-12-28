@@ -131,3 +131,11 @@ test('Enter in a list that already has blank lines adds no new blank line', () =
 test('Enter outside a list is left to the default handler', () => {
   assert.equal(enter('plain'), null);
 });
+
+test('a time tag is a chip until the cursor touches it; only open tasks can be late', () => {
+  const now = new Date(2026, 11, 28, 16);
+  const doc = '- [ ] 打印 @2026-12-25\n记下 @2026-12-25\n`@2026-12-25`\n';
+  const whens = (s) => previewRanges(s, now).filter((r) => r.type === 'when').map((r) => [r.label, r.state]);
+  assert.deepEqual(whens(stateOf(doc)), [['12月25日 周五', 'late'], ['12月25日 周五', '']]);
+  assert.deepEqual(whens(stateOf(doc, 1)), [['12月25日 周五', '']]);
+});

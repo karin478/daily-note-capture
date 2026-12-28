@@ -80,3 +80,24 @@ def test_index_notes_carry_their_folder(vault):
     (vault / "Journal/Daily/2026-10-17.md").write_text("")
     note = vault_index(vault)["notes"][0]
     assert note == {"name": "2026-10-17", "folder": "Journal/Daily"}
+
+
+def test_attachment_skips_broken_symlinks(tmp_path):
+    outside = tmp_path / "outside.png"
+    folder = tmp_path / "attachments"
+    folder.mkdir()
+    (folder / "a.png").symlink_to(outside)
+    (folder / "a 1.png").symlink_to(outside)
+    result = save_attachment(folder, "a.png", b"contents")
+    assert result["name"] == "a 2.png"
+    assert not outside.exists()
+    assert (folder / result["name"]).read_bytes() == b"contents"
+
+
+def test_simultaneous_attachments_never_overwrite(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    payloads = [str(i).encode() for i in range(12)]
+    with ThreadPoolExecutor(max_workers=6) as workers:
+        saved = list(workers.map(lambda data: save_attachment(tmp_path, "a.png", data), payloads))
+    assert len({f["path"] for f in saved}) == len(payloads)
+    assert [(tmp_path / f["name"]).read_bytes() for f in saved] == payloads

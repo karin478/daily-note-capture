@@ -3,6 +3,7 @@
 // cursor show their raw markdown.
 import { insertNewlineContinueMarkupCommand, markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
+import { describeWhen, findWhens } from './when.js';
 
 // The editor binds its own Enter (newlineInList), so lang-markdown's keymap is left out.
 export const markdownExtension = () => markdown({ base: markdownLanguage, addKeymap: false });
@@ -21,7 +22,7 @@ function activeLines(state) {
   return lines;
 }
 
-export function previewRanges(state) {
+export function previewRanges(state, now = new Date()) {
   const tree = ensureSyntaxTree(state, state.doc.length, 200) ?? syntaxTree(state);
   const active = activeLines(state);
   const isActive = (pos) => active.has(state.doc.lineAt(pos).number);
@@ -117,6 +118,14 @@ export function previewRanges(state) {
       out.push({ from, to: from + 2, type: 'hide' });
       out.push({ from: to - 2, to, type: 'hide' });
     }
+  }
+
+  for (const tag of findWhens(doc)) {
+    const { from, to } = tag;
+    if (inside(code, from, to) || state.selection.ranges.some((r) => r.to >= from && r.from <= to)) continue;
+    const when = describeWhen(tag, now);
+    const open = /^\s*(?:[-*+]|\d+[.)]) \[ \]/.test(state.doc.lineAt(from).text);
+    out.push({ from, to, type: 'when', label: when.label, state: when.state === 'late' && !open ? '' : when.state });
   }
 
   for (let n = 1; n <= state.doc.lines; n++) {

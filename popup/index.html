@@ -119,13 +119,27 @@
   .shelf-act { color:var(--muted); font-size:11px; cursor:pointer; }
   .shelf-act:hover { color:var(--accent); text-decoration:underline; }
   .shelf-status { color:var(--muted); font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+
+  #panels {height:100%}
+  #panels.canvas {background:var(--bg);border-radius:14px;overflow:hidden}
+  #panels.canvas .box {width:100%;flex:1;min-height:0;height:auto;border:0;border-radius:0;background:transparent}
+  #panels.canvas .head {display:block;padding:0 0 4px}
+  #panels.canvas .head .nav,#panels.canvas .tools>.add,#panels.canvas .tools>#obsidian,#panels.canvas .foot {display:none}
+  #panels.canvas .cm-content {padding:0 2px}
+  #panels.canvas #status {font-size:11px;white-space:normal}
+  #canvasMode {white-space:nowrap;color:var(--accent);font-weight:550}
+  #booktitle,#day {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .mode {flex-shrink:0}
+  @media(max-width:495px){.mode button{padding:1px 4px}.head{gap:4px;padding:8px 9px 4px}#today{padding:2px;white-space:nowrap}.mode{margin-right:1px}}
+
+
 </style>
 </head>
 <body>
-<div class="box">
+<div id="panels"><div class="box" slot="journal">
   <div class="head">
     <div class="nav">
-      <div class="mode"><button data-mode="day" class="on" title="日报">日</button><button data-mode="week" title="周记">周</button><button data-mode="month" title="月记">月</button><button data-mode="year" title="年报">年</button><button data-mode="book" title="书" hidden>书</button></div>
+      <div class="mode"><button data-mode="day" class="on" title="日报">日</button><button data-mode="week" title="周记">周</button><button data-mode="month" title="月记">月</button><button data-mode="year" title="年报">年</button><button data-mode="book" title="书" hidden>书</button><button id="canvasMode" title="打开画布 ⌘⇧C">画布</button></div>
       <button id="prev" title="前一天 ⌘[">‹</button><span id="day">Note</span><button id="next" title="后一天 ⌘]">›</button>
       <button id="today" hidden>回到今天</button>
       <button id="back" hidden>← 书架</button><span id="booktitle" hidden></span>
@@ -136,7 +150,7 @@
   <div id="shelf" hidden><input id="shelf-search" placeholder="搜书名 / 作者 / 笔记里的词…" autocomplete="off" spellcheck="false"><div id="shelf-list"></div></div>
   <div class="foot">自动保存 · ⌘T 时间 · ⌘[ ⌘] 前后切换 · ⌘± 缩放 · Esc 关闭</div>
 </div>
-<div id="zoom"></div>
+</div><div id="zoom"></div>
 <div data-edge="l"></div><div data-edge="r"></div><div data-edge="b"></div><div data-edge="lb"></div><div data-edge="rb"></div>
 <script src="editor.bundle.js"></script>
 </body>
